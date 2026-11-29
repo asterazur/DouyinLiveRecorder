@@ -7,6 +7,7 @@ does not establish licensing compliance or authenticate its own source.
 import argparse
 import hashlib
 import hmac
+import http.client
 import os
 from pathlib import Path
 import re
@@ -72,7 +73,10 @@ def _copy_and_verify(reader, output, expected, *, length=None, deadline=None):
         while True:
             if deadline is not None and time.monotonic() >= deadline:
                 raise ArchiveError("Archive download time limit exceeded")
-            block = reader.read(CHUNK)
+            read = getattr(reader, "read1", reader.read)
+            block = read(CHUNK)
+            if deadline is not None and time.monotonic() >= deadline:
+                raise ArchiveError("Archive download time limit exceeded")
             if not block:
                 break
             total += len(block)
@@ -112,7 +116,7 @@ def _download_verified(url, output, expected, allowed_hosts):
                     raise ArchiveError("Archive redirect limit or missing destination") from None
                 url = urljoin(url, location)
             continue
-        except (URLError, OSError, ValueError):
+        except (URLError, OSError, ValueError, http.client.HTTPException):
             raise ArchiveError("Archive HTTPS request failed") from None
 
         with response:
@@ -130,7 +134,7 @@ def _download_verified(url, output, expected, allowed_hosts):
             try:
                 return _copy_and_verify(response, output, expected,
                                         length=length, deadline=deadline)
-            except (OSError, URLError, ValueError):
+            except (OSError, URLError, ValueError, http.client.HTTPException):
                 raise ArchiveError("Archive transfer failed") from None
     raise ArchiveError("Archive redirect limit exceeded")
 
