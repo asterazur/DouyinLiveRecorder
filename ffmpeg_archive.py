@@ -37,6 +37,64 @@ class ArchiveError(RuntimeError):
     """Safe diagnostic; never include signed URLs or server response bodies."""
 
 
+class ArchiveCancelled(ArchiveError):
+    """Intentional cancellation, not a failed download or fallback trigger."""
+
+
+class InstallProgress:
+    """One operation's optional callback and threading.Event-like cancel flag.
+
+    Callback receives a fresh dict, on the installer thread. Byte counts
+    refer to the current phase, not cumulative installation bytes.
+    Unknown totals are None. The caller owns operation/instance IDs.
+    Callback failures are isolated from the installation.
+    """
+    def __init__(self, callback=None, cancel_event=None):
+        self.callback = callback
+        self.cancel_event = cancel_event
+        self.started = time.monotonic()
+        self.last_report = None
+        self.phase_started = self.started
+        self.phase = None
+
+    def check(self):
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            raise ArchiveCancelled("FFmpeg installation cancelled")
+
+    def report(self, phase, done=None, total=None, *, force=False):
+        now = time.monotonic()
+        if phase != self.phase:
+            self.phase = phase
+            self.phase_started = now
+            force = True
+        if not force and self.last_report is not None and now - self.last_report < 1:
+            return
+        self.last_report = now
+        elapsed = max(0, now - self.phase_started)
+        speed = done / elapsed if done is not None and elapsed > 0 else None
+        snapshot = {
+            "phase": phase, "bytes_processed": done, "bytes_total": total,
+            "elapsed_seconds": round(now - self.started, 3),
+            "phase_elapsed_seconds": round(elapsed, 3),
+            "bytes_per_second": speed,
+        }
+        if self.callback is not None:
+            try:
+                self.callback(snapshot)
+            except Exception:
+                pass
+
+
+def _check(progress):
+    if progress is not None:
+        progress.check()
+
+
+def _report(progress, phase, done=None, total=None, *, force=False):
+    if progress is not None:
+        progress.report(phase, done, total, force=force)
+
+
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -62,18 +120,23 @@ def _https_url(url, allowed_hosts):
         raise ArchiveError("Unapproved HTTPS download destination") from None
 
 
-def _copy_and_verify(reader, output, expected, *, length=None, deadline=None):
+def _copy_and_verify(reader, output, expected, *, length=None, deadline=None,
+                     progress=None, phase="copying"):
     """Write exclusively into private staging; hash the exact staged bytes."""
     if length is not None and not 0 < length <= MAX_ARCHIVE:
         raise ArchiveError("Archive size outside permitted bounds")
     digest = hashlib.sha256()
     total = 0
+    _check(progress)
+    _report(progress, phase, 0, length)
     with output.open("xb") as handle:
         while True:
+            _check(progress)
             if deadline is not None and time.monotonic() >= deadline:
                 raise ArchiveError("Archive download time limit exceeded")
             read = getattr(reader, "read1", reader.read)
             block = read(CHUNK)
+            _check(progress)
             if deadline is not None and time.monotonic() >= deadline:
                 raise ArchiveError("Archive download time limit exceeded")
             if not block:
@@ -83,14 +146,19 @@ def _copy_and_verify(reader, output, expected, *, length=None, deadline=None):
                 raise ArchiveError("Archive size exceeds permitted bounds")
             digest.update(block)
             handle.write(block)
+            _report(progress, phase, total, length)
+    _check(progress)
+    _report(progress, phase, total, length, force=True)
+    _report(progress, "verifying")
     if not total or (length is not None and total != length):
         raise ArchiveError("Incomplete or empty archive")
     if not hmac.compare_digest(digest.hexdigest(), expected):
         raise ArchiveError("Archive SHA-256 mismatch; installation refused")
+    _check(progress)
     return total
 
 
-def _download_verified(url, output, expected, allowed_hosts):
+def _download_verified(url, output, expected, allowed_hosts, *, progress=None):
     """Explicit HTTPS host allowlist for every hop; no implicit redirects."""
     if not allowed_hosts or isinstance(allowed_hosts, str):
         raise ArchiveError("An explicit download host allowlist is required")
@@ -98,6 +166,8 @@ def _download_verified(url, output, expected, allowed_hosts):
     opener = build_opener(_NoRedirect())
     deadline = time.monotonic() + MAX_DOWNLOAD_SECONDS
     for hop in range(MAX_REDIRECTS + 1):
+        _check(progress)
+        _report(progress, "connecting", force=True)
         _https_url(url, hosts)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -108,6 +178,7 @@ def _download_verified(url, output, expected, allowed_hosts):
             response = opener.open(request, timeout=min(SOCKET_TIMEOUT, remaining))
         except HTTPError as exc:
             with exc:
+                _check(progress)
                 if exc.code not in (301, 302, 303, 307, 308):
                     raise ArchiveError("Archive HTTP status: " + str(exc.code)) from None
                 location = exc.headers.get("Location")
@@ -116,9 +187,11 @@ def _download_verified(url, output, expected, allowed_hosts):
                 url = urljoin(url, location)
             continue
         except (URLError, OSError, ValueError, http.client.HTTPException):
+            _check(progress)
             raise ArchiveError("Archive HTTPS request failed") from None
 
         with response:
+            _check(progress)
             if response.status != 200:
                 raise ArchiveError("Unexpected archive HTTP status")
             kind = response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
@@ -132,8 +205,10 @@ def _download_verified(url, output, expected, allowed_hosts):
             length = int(raw_length) if raw_length is not None else None
             try:
                 return _copy_and_verify(response, output, expected,
-                                        length=length, deadline=deadline)
+                                        length=length, deadline=deadline,
+                                        progress=progress, phase="downloading")
             except (OSError, URLError, ValueError, http.client.HTTPException):
+                _check(progress)
                 raise ArchiveError("Archive transfer failed") from None
     raise ArchiveError("Archive redirect limit exceeded")
 
@@ -169,8 +244,10 @@ def _entry_parts(info):
     return parts
 
 
-def _extract_verified(archive, root):
+def _extract_verified(archive, root, *, progress=None):
     """Validate all entry names and declared sizes before creating any file."""
+    _check(progress)
+    _report(progress, "inspecting_archive")
     with zipfile.ZipFile(archive) as z:
         entries = z.infolist()
         if not entries or len(entries) > MAX_ENTRIES:
@@ -180,6 +257,7 @@ def _extract_verified(archive, root):
         plan = []
         total = 0
         for info in entries:
+            _check(progress)
             parts = _entry_parts(info)
             for index in range(1, len(parts) + 1):
                 spelling = "/".join(parts[:index])
@@ -197,9 +275,12 @@ def _extract_verified(archive, root):
                 raise ArchiveError("Expanded ZIP exceeds permitted size")
             plan.append((info, parts))
 
+        _check(progress)
+        _report(progress, "extracting", 0, total)
         root.mkdir()
         actual_total = 0
         for info, parts in plan:
+            _check(progress)
             target = root.joinpath(*parts)
             if info.is_dir():
                 target.mkdir(parents=True, exist_ok=True)
@@ -208,7 +289,9 @@ def _extract_verified(archive, root):
             written = 0
             with z.open(info) as reader, target.open("xb") as writer:
                 while True:
+                    _check(progress)
                     block = reader.read(CHUNK)
+                    _check(progress)
                     if not block:
                         break
                     written += len(block)
@@ -216,8 +299,11 @@ def _extract_verified(archive, root):
                     if written > info.file_size or actual_total > MAX_EXPANDED:
                         raise ArchiveError("Expanded ZIP exceeded declared size")
                     writer.write(block)
+                    _report(progress, "extracting", actual_total, total)
             if written != info.file_size:
                 raise ArchiveError("ZIP entry size mismatch")
+        _check(progress)
+        _report(progress, "extracting", actual_total, total, force=True)
 
 
 def _layout(root):
@@ -273,17 +359,23 @@ def _check_amd64_pe(path, *, dll=False):
         raise ArchiveError("Unexpected PE executable/DLL characteristics")
 
 
-def _check_binaries(base):
+def _check_binaries(base, *, progress=None):
     for path in base.rglob("*"):
+        _check(progress)
         if path.is_file() and path.suffix.lower() in (".exe", ".dll"):
             _check_amd64_pe(path, dll=path.suffix.lower() == ".dll")
 
 
-def _run_checks(base):
+def _run_checks(base, *, progress=None):
     # Executing downloaded code is permitted only after trusted hash,
     # complete extraction, notice presence and architecture validation.
     exe = base / "ffmpeg.exe"
     def run(argument):
+        _check(progress)
+        if progress is not None:
+            _report(progress, "validating_version" if argument == "-version"
+                    else "validating_encoders")
+            return _run_cancellable(exe, base, argument, progress)
         try:
             result = subprocess.run(
                 [str(exe), "-hide_banner", argument], cwd=str(base),
@@ -306,6 +398,40 @@ def _run_checks(base):
     return version.splitlines()[0]
 
 
+def _run_cancellable(exe, base, argument, progress):
+    """Poll only the child process created by this validation command."""
+    _check(progress)
+    try:
+        with subprocess.Popen(
+            [str(exe), "-hide_banner", argument], cwd=str(base),
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+            errors="replace",
+        ) as child:
+            deadline = time.monotonic() + 30
+            try:
+                while True:
+                    _check(progress)
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise ArchiveError("FFmpeg runtime validation timed out")
+                    try:
+                        output, _ = child.communicate(timeout=min(0.25, remaining))
+                    except subprocess.TimeoutExpired:
+                        continue
+                    _check(progress)
+                    if child.returncode != 0:
+                        raise ArchiveError("FFmpeg runtime validation failed: " + argument)
+                    return output
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.communicate()
+    except (OSError, subprocess.SubprocessError):
+        _check(progress)
+        raise ArchiveError("FFmpeg runtime validation failed: " + argument) from None
+
+
 def _publish(base, destination):
     # Windows rename is a same-volume, no-replace directory operation.
     # POSIX rename may replace an empty directory; do not use it here.
@@ -319,7 +445,9 @@ def _publish(base, destination):
         raise ArchiveError("Could not publish FFmpeg without replacing destination") from None
 
 
-def _install(destination, expected_sha256, acquire):
+def _install(destination, expected_sha256, acquire, *, progress=None):
+    _check(progress)
+    _report(progress, "preparing")
     expected = _expected_digest(expected_sha256)
     destination = Path(destination)
     if destination.name.lower() != "ffmpeg":
@@ -338,10 +466,25 @@ def _install(destination, expected_sha256, acquire):
             archive = stage / "verified.zip"
             acquire(archive, expected)
             unpacked = stage / "unpacked"
-            _extract_verified(archive, unpacked)
+            _check(progress)
+            if progress is None:
+                _extract_verified(archive, unpacked)
+            else:
+                _extract_verified(archive, unpacked, progress=progress)
+            _check(progress)
+            _report(progress, "validating_layout")
             base = _layout(unpacked)
-            _check_binaries(base)
-            version = _run_checks(base)
+            _check(progress)
+            _report(progress, "validating_architecture")
+            if progress is None:
+                _check_binaries(base)
+                version = _run_checks(base)
+            else:
+                _check_binaries(base, progress=progress)
+                version = _run_checks(base, progress=progress)
+            _report(progress, "publishing")
+            # Last cancellation point: publication itself is atomic.
+            _check(progress)
             _publish(base, destination)
         return version
     except ArchiveError:
@@ -350,23 +493,58 @@ def _install(destination, expected_sha256, acquire):
         raise ArchiveError("FFmpeg archive staging or extraction failed") from None
 
 
-def install_from_archive(archive, expected_sha256, destination):
+def _with_outcome(progress, operation):
+    try:
+        version = operation()
+    except (ArchiveCancelled, KeyboardInterrupt):
+        _report(progress, "cancelled", force=True)
+        raise ArchiveCancelled("FFmpeg installation cancelled") from None
+    except ArchiveError:
+        _report(progress, "failed", force=True)
+        raise
+    _report(progress, "completed", force=True)
+    return version
+
+
+def install_from_archive(archive, expected_sha256, destination, *, progress=None):
     """Copy and verify an existing ZIP without changing the original."""
     archive = Path(archive)
 
     def acquire(output, expected):
         with archive.open("rb") as reader:
             _copy_and_verify(reader, output, expected,
-                             length=os.fstat(reader.fileno()).st_size)
+                             length=os.fstat(reader.fileno()).st_size, progress=progress)
 
-    return _install(destination, expected_sha256, acquire)
+    return _with_outcome(progress, lambda: _install(
+        destination, expected_sha256, acquire, progress=progress))
 
 
-def install_from_https(url, expected_sha256, destination, *, allowed_hosts):
+def install_from_https(url, expected_sha256, destination, *, allowed_hosts,
+                       progress=None):
     """Download a pinned ZIP from explicitly trusted HTTPS hosts."""
-    return _install(destination, expected_sha256,
-                    lambda output, expected: _download_verified(
-                        url, output, expected, allowed_hosts))
+    return _with_outcome(progress, lambda: _install(
+        destination, expected_sha256,
+        lambda output, expected: _download_verified(
+            url, output, expected, allowed_hosts, progress=progress),
+        progress=progress))
+
+
+def console_progress(snapshot):
+    phase = snapshot["phase"]
+    done = snapshot["bytes_processed"]
+    total = snapshot["bytes_total"]
+    speed = snapshot["bytes_per_second"]
+    elapsed = snapshot["elapsed_seconds"]
+    message = f"FFmpeg {phase}: elapsed {elapsed:.1f}s"
+    if done is not None:
+        message += f"; {done / CHUNK:.2f} MiB"
+        if total:
+            message += f" / {total / CHUNK:.2f} MiB ({done / total:.1%})"
+        if speed:
+            message += f"; {speed / 1024:.1f} KiB/s"
+            if total is not None and total >= done:
+                message += f"; ETA {(total - done) / speed:.0f}s"
+    print(message, flush=True)
 
 
 if __name__ == "__main__":
@@ -377,10 +555,14 @@ if __name__ == "__main__":
     parser.add_argument("--destination", required=True)
     args = parser.parse_args()
     try:
-        version = install_from_archive(args.archive, args.sha256, args.destination)
+        version = install_from_archive(args.archive, args.sha256, args.destination,
+                                       progress=InstallProgress(console_progress))
         print("FFmpeg archive installation: PASS")
         print(version)
         print("Installed:", Path(args.destination).resolve())
+    except ArchiveCancelled:
+        print("FFmpeg archive installation: CANCELLED")
+        raise SystemExit(130)
     except ArchiveError as exc:
         print("FFmpeg archive installation: FAIL:", exc)
         raise SystemExit(1)
