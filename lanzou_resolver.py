@@ -176,10 +176,24 @@ def _download_url(payload, expected_filename):
     token = payload.get("url")
     if not isinstance(token, str) or not token or len(token) > 8192:
         raise LanzouError("Missing or invalid download path")
-    if (not re.fullmatch(r"[A-Za-z0-9_./%+=~-]+", token)
-            or token.startswith("/") or
-            any(p in ("", ".", "..") for p in unquote(token).split("/"))):
+    # Lanzou also returns opaque signed queries (e.g. "?token"), not
+    # just relative paths. Keep the original encoding and query intact.
+    path, separator, query = token.partition("?")
+    if path:
+        if (not re.fullmatch(r"[A-Za-z0-9_./%+=~-]+", path)
+                or re.search(r"%(?![0-9A-Fa-f]{2})", path)
+                or not re.fullmatch(r"[A-Za-z0-9_./+=~-]+", unquote(path))
+                or any(p in ("", ".", "..") for p in unquote(path).split("/"))):
+            raise LanzouError("Unexpected download path")
+    elif not separator:
         raise LanzouError("Unexpected download path")
+    if separator:
+        # The observed format is one opaque token, not a parameter map.
+        # A slash in its value is not a filesystem/path separator.
+        if (not re.fullmatch(r"[A-Za-z0-9_./%+=~-]+", query)
+                or re.search(r"%(?![0-9A-Fa-f]{2})", query)
+                or not re.fullmatch(r"[A-Za-z0-9_./+=~-]+", unquote(query))):
+            raise LanzouError("Unexpected signed download query")
     return origin.rstrip("/") + "/file/" + token
 
 
