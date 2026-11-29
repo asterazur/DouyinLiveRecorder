@@ -129,6 +129,7 @@ def _copy_and_verify(reader, output, expected, *, length=None, deadline=None,
     total = 0
     _check(progress)
     _report(progress, phase, 0, length)
+    _check(progress)
     with output.open("xb") as handle:
         while True:
             _check(progress)
@@ -168,6 +169,7 @@ def _download_verified(url, output, expected, allowed_hosts, *, progress=None):
     for hop in range(MAX_REDIRECTS + 1):
         _check(progress)
         _report(progress, "connecting", force=True)
+        _check(progress)
         _https_url(url, hosts)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -277,6 +279,7 @@ def _extract_verified(archive, root, *, progress=None):
 
         _check(progress)
         _report(progress, "extracting", 0, total)
+        _check(progress)
         root.mkdir()
         actual_total = 0
         for info, parts in plan:
@@ -554,9 +557,14 @@ if __name__ == "__main__":
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--destination", required=True)
     args = parser.parse_args()
+    import signal
+    import threading
+    cancel = threading.Event()
+    # Do not inject KeyboardInterrupt into the final atomic directory move.
+    previous_handler = signal.signal(signal.SIGINT, lambda *_: cancel.set())
     try:
         version = install_from_archive(args.archive, args.sha256, args.destination,
-                                       progress=InstallProgress(console_progress))
+                                       progress=InstallProgress(console_progress, cancel))
         print("FFmpeg archive installation: PASS")
         print(version)
         print("Installed:", Path(args.destination).resolve())
@@ -566,3 +574,5 @@ if __name__ == "__main__":
     except ArchiveError as exc:
         print("FFmpeg archive installation: FAIL:", exc)
         raise SystemExit(1)
+    finally:
+        signal.signal(signal.SIGINT, previous_handler)
