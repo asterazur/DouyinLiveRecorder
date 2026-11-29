@@ -11,7 +11,6 @@ import http.client
 import os
 from pathlib import Path
 import re
-import shutil
 import stat
 import struct
 import subprocess
@@ -31,7 +30,7 @@ SOCKET_TIMEOUT = 30
 MAX_REDIRECTS = 4
 ZIP_TYPES = {"application/zip", "application/x-zip-compressed",
              "application/octet-stream", "binary/octet-stream"}
-_RESERVED = re.compile(r"(?i)(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)")
+_RESERVED = re.compile(r"(?i)(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|CLOCK\$|COM[1-9¹²³]|LPT[1-9¹²³]) *(?:\.|$)")
 
 
 class ArchiveError(RuntimeError):
