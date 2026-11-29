@@ -122,6 +122,37 @@ class LanzouResolverTests(unittest.TestCase):
             self.assertTrue(call.kwargs["stream"])
             self.assertIn("timeout", call.kwargs)
 
+    def test_query_only_signed_download_url(self):
+        token = "?syntheticA/B%2Bcd=="
+        session = session_for(payload={"zt": 1, "inf": EXPECTED_FILENAME,
+                                       "dom": HOST, "url": token})
+        self.assertEqual(resolve_lanzou_download_link(session=session),
+                         HOST + "/file/" + token)
+        session.get.assert_called_once()
+
+    def test_path_with_signed_query(self):
+        token = "synthetic/path?opaque/Token%2Fabc+123="
+        session = session_for(payload={"zt": 1, "inf": EXPECTED_FILENAME,
+                                       "dom": HOST, "url": token})
+        self.assertEqual(resolve_lanzou_download_link(session=session),
+                         HOST + "/file/" + token)
+        session.get.assert_called_once()
+
+    def test_invalid_signed_query_or_path(self):
+        for token in ("?", "?abc#fragment", "?abc?def", "?abc&def",
+                      "?abc%ZZ", "?abc%00", "?abc%0a", "?abc%5c",
+                      "?abc%23", "?abc%252f", "a/../b?token",
+                      "a/%2e%2e/b?token", "%2fexternal?token",
+                      "a/%5c?token", "a/%00?token", "a/%252e?token",
+                      "//external?token", "?abc def"):
+            with self.subTest(token=token):
+                session = session_for(payload={
+                    "zt": 1, "inf": EXPECTED_FILENAME,
+                    "dom": HOST, "url": token})
+                with self.assertRaises(LanzouError):
+                    resolve_lanzou_download_link(session=session)
+                session.get.assert_called_once()
+
     def test_bad_api_payload(self):
         baseline = {"zt": 1, "inf": EXPECTED_FILENAME,
                     "dom": HOST, "url": "synthetic/path"}
