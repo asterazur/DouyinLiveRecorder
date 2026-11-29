@@ -12,7 +12,7 @@ import struct
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 from urllib.error import HTTPError
 import zipfile
 
@@ -57,7 +57,14 @@ class ArchiveTests(unittest.TestCase):
     def make_zip(self, entries):
         with zipfile.ZipFile(self.archive, "w", zipfile.ZIP_DEFLATED) as z:
             for name, data in entries:
-                z.writestr(name, data)
+                if isinstance(name, str) and "\\" in name:
+                    # ZipInfo normalizes backslashes on Windows at construction.
+                    # Force the malicious spelling into the actual archive header.
+                    entry = zipfile.ZipInfo(name.replace("\\", "/"))
+                    entry.filename = name
+                    z.writestr(entry, data)
+                else:
+                    z.writestr(name, data)
         return digest(self.archive.read_bytes())
 
     def extract(self, entries):
@@ -118,7 +125,7 @@ class ArchiveTests(unittest.TestCase):
     def test_unsafe_entry_names(self):
         for name in ("../escape", "/absolute", "C:/escape", "dir/../escape",
                      "dir//file", "dir/CON.txt", "dir/NUL", "dir/LPT1.txt",
-                     "dir/file. ", "dir/file:stream", "dir/PROGRA~1",
+                     "dir/CON .txt", "dir/CONOUT$", "dir/file. ", "dir/file:stream", "dir/PROGRA~1",
                      "dir/a?b", "dir/a\\b"):
             with self.subTest(name=name):
                 self.make_zip([(name, b"bad")])
