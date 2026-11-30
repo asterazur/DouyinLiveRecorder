@@ -221,6 +221,24 @@ class ArchiveTests(unittest.TestCase):
             with self.assertRaisesRegex(installer.ArchiveError, "Incomplete"):
                 installer._download_verified(URL, self.root / "short", digest(b"abc"), HOSTS)
 
+    def test_https_active_transfer_can_exceed_old_15_minute_limit(self):
+        with patch.object(installer, "build_opener") as factory, \
+                patch.object(installer.time, "monotonic",
+                             side_effect=[0, 0, 901, 902, 903, 904]):
+            factory.return_value.open.return_value = Response(b"abc")
+            self.assertEqual(installer._download_verified(
+                URL, self.root / "slow", digest(b"abc"), HOSTS), 3)
+
+    def test_https_elapsed_limit_still_enforced(self):
+        with patch.object(installer, "build_opener") as factory, \
+                patch.object(installer.time, "monotonic",
+                             side_effect=[0, 0, 3599, 3600]):
+            factory.return_value.open.return_value = Response(b"abc")
+            with self.assertRaisesRegex(installer.ArchiveError, "time limit"):
+                installer._download_verified(
+                    URL, self.root / "expired", digest(b"abc"), HOSTS)
+            self.assertEqual((self.root / "expired").read_bytes(), b"")
+
     def test_https_rejects_html_and_untrusted_hosts(self):
         with patch.object(installer, "build_opener") as factory:
             opener = factory.return_value
