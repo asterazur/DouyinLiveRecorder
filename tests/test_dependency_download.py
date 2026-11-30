@@ -396,5 +396,44 @@ class DownloadTests(unittest.TestCase):
                                        (s["bytes_processed"] - 6) / elapsed)
 
 
+    def test_probe_success_full_range_ignored_before_first_block(self):
+        self.open.side_effect = [ranged(0, 0), Response(DATA)]
+        self.assertEqual(self.run_download().read_bytes(), DATA)
+        self.assertFalse(self.blocks.exists())
+        self.assertEqual(json.loads(self.state.read_text())["mode"], "sequential")
+        self.assertEqual(self.open.call_count, 2)
+
+    def test_previous_sequential_cache_reprobes_after_restart(self):
+        self.cache.mkdir()
+        state = {**d._identity(self.spec), "mode": "sequential",
+                 "etag": None, "resource": d._resource_id(URL)}
+        self.state.write_text(json.dumps(state), encoding="utf-8")
+        (self.cache / "archive.tmp").write_bytes(b"interrupted")
+        self.open.side_effect = [ranged(0, 0), ranged()]
+        self.assertEqual(self.run_download().read_bytes(), DATA)
+        self.assertEqual(len(list(self.blocks.glob("*.block"))), 3)
+        self.assertEqual(self.open.call_args_list[0].args[0].get_header("Range"),
+                         "bytes=0-0")
+
+    def test_expired_signed_redirect_with_changed_etag_refused(self):
+        self.seed(resource=CDN)
+        self.open.side_effect = [
+            redirect(CDN + "?signature=old"),
+            HTTPError(CDN, 403, "Expired", {}, io.BytesIO()),
+            redirect(CDN + "?signature=new"),
+            ranged(4, 9, ETag='"changed"')]
+        with self.assertRaises(d.RestartRequired):
+            self.run_download()
+        self.assertTrue((self.blocks / "000000.block").exists())
+        self.assertFalse(self.verified.exists())
+
+    def test_probe_timeout_is_retried_not_sequential_downgrade(self):
+        self.open.side_effect = [URLError("timeout"), ranged(0, 0), ranged()]
+        self.assertEqual(self.run_download().read_bytes(), DATA)
+        self.assertEqual(len(list(self.blocks.glob("*.block"))), 3)
+        self.assertEqual(self.open.call_args_list[1].args[0].get_header("Range"),
+                         "bytes=0-0")
+
+
 if __name__ == "__main__":
     unittest.main()
