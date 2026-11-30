@@ -140,7 +140,7 @@ class DownloadProgress:
 
     def report(self, phase, done=None, total=None, *, attempt=None, force=False):
         now = time.monotonic()
-        if phase in ("connecting", "downloading", "retry_wait") and done is not None:
+        if phase in ("preparing", "connecting", "downloading", "retry_wait") and done is not None:
             self.last_download_bytes = done
         if phase != self.phase:
             self.phase = phase
@@ -402,6 +402,8 @@ def download(spec, cache_directory, *, progress=None, restart=False):
         with _locked(directory):
             state = _load_state(state_path, part, spec)
             try:
+                progress.report("preparing", part.stat().st_size if part.exists() else 0,
+                                spec.size, force=True)
                 progress.check()
                 if restart:
                     _discard(state_path, part)
