@@ -57,6 +57,12 @@ validating_architecture, validating_version, validating_encoders,
 publishing, completed, cancelled and failed. The copying/downloading
 phase computes SHA-256 as bytes are staged; verifying compares the digest.
 
+HTTPS transfers have a 3,600-second elapsed-time budget (including redirects)
+and a 30-second socket timeout. The elapsed budget is checked between reads
+and around connection attempts, not enforced as a hard wall-clock deadline.
+The longer budget permits slow active downloads; archive size and trusted
+SHA-256 verification are unchanged. No automatic retry or resumption is provided.
+
 Cancellation is cooperative at safe checkpoints. A blocked network
 operation can delay acknowledgement; the socket timeout is not an
 absolute cancellation latency guarantee. Validation commands are polled
