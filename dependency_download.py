@@ -532,8 +532,6 @@ def _missing_ranges(spec, valid):
 
 def _persistent(spec, directory, state, valid, progress, attempt):
     blocks = directory / "blocks"
-    blocks.mkdir(exist_ok=True)
-    _check_path(blocks, directory=True)
     progress.mode = "persistent"
     progress.committed = sum(_block_length(spec, i) for i in valid)
     for first, end in _missing_ranges(spec, valid):
@@ -545,6 +543,14 @@ def _persistent(spec, directory, state, valid, progress, attempt):
                                             progress.committed)
         with response:
             progress.check()
+            if response.status == 200 and not valid and first == 0:
+                # Probe succeeded but the server declined the full range.
+                # No useful blocks exist yet: use the offered full body.
+                _response_headers(response, spec.size)
+                sequential = _new_state(spec, resource, response, "sequential")
+                _atomic_bytes(directory / "download_state.json", _json_bytes(sequential))
+                _sequential(spec, directory, response, progress, attempt)
+                return
             if response.status != 206:
                 raise RestartRequired("Server did not honor safe range; blocks retained")
             if (_etag(response.headers.get("ETag")) != state["etag"]
@@ -571,6 +577,8 @@ def _persistent(spec, directory, state, valid, progress, attempt):
                 # correctly. Earlier blocks remain useful on interruptions.
                 if index == end - 1 and _read(response, 1, progress):
                     raise IntegrityError("Archive exceeded requested range")
+                blocks.mkdir(exist_ok=True)
+                _check_path(blocks, directory=True)
                 _commit_block(blocks, spec, state, index, data)
                 valid.add(index)
                 progress.committed += length
@@ -675,6 +683,10 @@ def download(spec, cache_directory, *, progress=None, restart=False):
                         progress.committed = spec.size
                         progress.report("completed", spec.size, spec.size, force=True)
                         return verified
+                # A previous sequential attempt retained no useful partial
+                # data; test current server capabilities on a fresh invocation.
+                if state is not None and state["mode"] == "sequential":
+                    state = None
                 for attempt in range(1, MAX_ATTEMPTS + 1):
                     progress.check()
                     try:
@@ -683,7 +695,8 @@ def download(spec, cache_directory, *, progress=None, restart=False):
                         if not _check_path(verified):
                             if state["mode"] == "persistent":
                                 _persistent(spec, directory, state, valid, progress, attempt)
-                                _assemble(spec, directory, state, progress)
+                                if not _check_path(verified):
+                                    _assemble(spec, directory, state, progress)
                             else:
                                 response, _ = _open_response(spec, _headers(), progress, attempt, 0)
                                 with response:
