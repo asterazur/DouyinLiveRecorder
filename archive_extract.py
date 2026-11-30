@@ -33,7 +33,7 @@ def entry_parts(name, *, directory=False):
     if ("\x00" in name or "\\" in name or name.startswith("/")
             or len(name) > 240):
         raise ArchiveError("Unsafe archive entry name")
-    if directory:
+    if directory and name.endswith("/"):
         name = name[:-1]
     parts = name.split("/")
     if any(not part or part in (".", "..") or len(part) > 120
