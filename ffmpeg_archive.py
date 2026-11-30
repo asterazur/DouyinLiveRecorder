@@ -25,7 +25,8 @@ CHUNK = 1024 * 1024
 MAX_ARCHIVE = 512 * CHUNK
 MAX_EXPANDED = 2048 * CHUNK
 MAX_ENTRIES = 4096
-MAX_DOWNLOAD_SECONDS = 900
+# Allow slow but active transfers; retain a finite elapsed-time budget.
+MAX_DOWNLOAD_SECONDS = 3600
 SOCKET_TIMEOUT = 30
 MAX_REDIRECTS = 4
 ZIP_TYPES = {"application/zip", "application/x-zip-compressed",
