@@ -11,7 +11,6 @@ import http.client
 import os
 from pathlib import Path
 import re
-import stat
 import struct
 import subprocess
 import tempfile
@@ -20,6 +19,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import Request, HTTPRedirectHandler, build_opener
 import zipfile
+
+from archive_extract import ArchiveError, ArchiveCancelled, extract_zip, _entry_parts
 
 CHUNK = 1024 * 1024
 MAX_ARCHIVE = 512 * CHUNK
@@ -31,15 +32,6 @@ SOCKET_TIMEOUT = 30
 MAX_REDIRECTS = 4
 ZIP_TYPES = {"application/zip", "application/x-zip-compressed",
              "application/octet-stream", "binary/octet-stream"}
-_RESERVED = re.compile(r"(?i)(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|CLOCK\$|COM[1-9¹²³]|LPT[1-9¹²³]) *(?:\.|$)")
-
-
-class ArchiveError(RuntimeError):
-    """Safe diagnostic; never include signed URLs or server response bodies."""
-
-
-class ArchiveCancelled(ArchiveError):
-    """Intentional cancellation, not a failed download or fallback trigger."""
 
 
 class InstallProgress:
@@ -216,98 +208,11 @@ def _download_verified(url, output, expected, allowed_hosts, *, progress=None):
     raise ArchiveError("Archive redirect limit exceeded")
 
 
-def _entry_parts(info):
-    # ZipInfo truncates names at NUL; orig_filename retains the input.
-    name = info.orig_filename
-    if ("\x00" in name or "\\" in name or name.startswith("/")
-            or len(name) > 240):
-        raise ArchiveError("Unsafe ZIP entry name")
-    if info.is_dir():
-        name = name[:-1]
-    parts = name.split("/")
-    if any(not part or part in (".", "..") or len(part) > 120
-           or part.endswith((" ", ".")) or _RESERVED.match(part)
-           or any(ord(c) < 32 or ord(c) == 127 or c in '<>:"|?*' for c in part)
-           for part in parts):
-        raise ArchiveError("Unsafe ZIP path component")
-    # Keep accepted archive names portable; reject NTFS alias/case hazards.
-    if any(not part.isascii() or "~" in part for part in parts):
-        raise ArchiveError("Unsupported ZIP path spelling")
-    mode = (info.external_attr >> 16) & 0xffff
-    kind = stat.S_IFMT(mode)
-    if (kind not in (0, stat.S_IFDIR if info.is_dir() else stat.S_IFREG)
-            or info.external_attr & 0x400):
-        raise ArchiveError("ZIP links, reparse points and special entries are refused")
-    if info.flag_bits & 1:
-        raise ArchiveError("Encrypted ZIP entries are refused")
-    if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
-        raise ArchiveError("Unsupported ZIP compression")
-    if info.is_dir() and info.file_size:
-        raise ArchiveError("ZIP directory contains data")
-    return parts
-
-
 def _extract_verified(archive, root, *, progress=None):
-    """Validate all entry names and declared sizes before creating any file."""
-    _check(progress)
-    _report(progress, "inspecting_archive")
-    with zipfile.ZipFile(archive) as z:
-        entries = z.infolist()
-        if not entries or len(entries) > MAX_ENTRIES:
-            raise ArchiveError("ZIP entry count outside permitted bounds")
-        paths = {}
-        explicit = set()
-        plan = []
-        total = 0
-        for info in entries:
-            _check(progress)
-            parts = _entry_parts(info)
-            for index in range(1, len(parts) + 1):
-                spelling = "/".join(parts[:index])
-                key = spelling.lower()
-                directory = index < len(parts) or info.is_dir()
-                previous = paths.get(key)
-                if previous is not None and previous != (spelling, directory):
-                    raise ArchiveError("ZIP case collision or file/directory conflict")
-                paths[key] = (spelling, directory)
-            if key in explicit:
-                raise ArchiveError("Duplicate ZIP entry")
-            explicit.add(key)
-            total += info.file_size
-            if total > MAX_EXPANDED:
-                raise ArchiveError("Expanded ZIP exceeds permitted size")
-            plan.append((info, parts))
-
-        _check(progress)
-        _report(progress, "extracting", 0, total)
-        _check(progress)
-        root.mkdir()
-        actual_total = 0
-        for info, parts in plan:
-            _check(progress)
-            target = root.joinpath(*parts)
-            if info.is_dir():
-                target.mkdir(parents=True, exist_ok=True)
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            written = 0
-            with z.open(info) as reader, target.open("xb") as writer:
-                while True:
-                    _check(progress)
-                    block = reader.read(CHUNK)
-                    _check(progress)
-                    if not block:
-                        break
-                    written += len(block)
-                    actual_total += len(block)
-                    if written > info.file_size or actual_total > MAX_EXPANDED:
-                        raise ArchiveError("Expanded ZIP exceeded declared size")
-                    writer.write(block)
-                    _report(progress, "extracting", actual_total, total)
-            if written != info.file_size:
-                raise ArchiveError("ZIP entry size mismatch")
-        _check(progress)
-        _report(progress, "extracting", actual_total, total, force=True)
+    """Compatibility wrapper using the common ZIP extraction safeguards."""
+    return extract_zip(archive, root, progress=progress,
+                       max_entries=MAX_ENTRIES, max_expanded=MAX_EXPANDED,
+                       chunk=CHUNK)
 
 
 def _layout(root):
