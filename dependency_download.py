@@ -130,6 +130,7 @@ class DownloadProgress:
         self.phase_started = self.started
         self.phase_base = 0
         self.last = None
+        self.last_download_bytes = 0
 
     def check(self):
         if self.cancel_event is not None and self.cancel_event.is_set():
@@ -139,6 +140,8 @@ class DownloadProgress:
 
     def report(self, phase, done=None, total=None, *, attempt=None, force=False):
         now = time.monotonic()
+        if phase in ("connecting", "downloading", "retry_wait") and done is not None:
+            self.last_download_bytes = done
         if phase != self.phase:
             self.phase = phase
             self.phase_started = now
@@ -433,10 +436,10 @@ def download(spec, cache_directory, *, progress=None, restart=False):
                 _discard(state_path, part)
                 raise
     except DownloadPaused:
-        progress.report("paused", force=True)
+        progress.report("paused", progress.last_download_bytes, spec.size, force=True)
         raise
     except DownloadCancelled:
-        progress.report("cancelled", force=True)
+        progress.report("cancelled", 0, spec.size, force=True)
         raise
     except DownloadError:
         progress.report("failed", force=True)
