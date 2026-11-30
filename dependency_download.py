@@ -337,7 +337,8 @@ def _inventory(directory, spec, progress):
     temporary = []
     if _check_path(blocks, directory=True):
         for path in sorted(blocks.iterdir()):
-            progress.check()
+            # Finish identity validation before honoring a destructive cancel.
+            # Bounded by trusted archive size and count.
             match = re.fullmatch(r"([0-9]{6})\.(block|tmp)", path.name)
             if not match or not _check_path(path):
                 raise DownloadError("Unexpected block cache entry")
@@ -366,7 +367,7 @@ def _inventory(directory, spec, progress):
         path = directory / name
         if _check_path(path):
             path.unlink()
-    if state is not None:
+    if state is not None and (invalid_state or not _check_path(state_path)):
         _atomic_bytes(state_path, _json_bytes(state))
     return state, valid
 
