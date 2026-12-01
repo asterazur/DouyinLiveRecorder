@@ -4,11 +4,12 @@ No extraction, execution, recorder startup or UI dependencies. A cache is
 owned by one source identity and one exact asset. A caller must supply a
 trusted size/hash, a stable source URL, and explicit allowed HTTPS hosts.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from dataclasses import dataclass
 import hashlib
 import http.client
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -648,88 +649,135 @@ def _retry_wait(progress):
         time.sleep(min(0.1, remaining))
 
 
+def _download_locked(spec, directory, progress, restart):
+    """Acquisition only; caller holds the cache lock."""
+    verified = directory / "archive.verified"
+    state, valid = _inventory(directory, spec, progress)
+    try:
+        progress.mode = state["mode"] if state else None
+        progress.committed = sum(_block_length(spec, i) for i in valid)
+        progress.report("preparing", progress.committed, spec.size, force=True)
+        progress.check()
+        if restart:
+            _discard(directory, spec)
+            state, valid = None, set()
+            progress.mode = None
+            progress.committed = 0
+        if _check_path(verified):
+            try:
+                _verify(verified, spec, progress)
+            except IntegrityError:
+                verified.unlink()
+                # Local corruption of the assembled file can be repaired
+                # without discarding independently checked blocks.
+                if not valid:
+                    raise
+            else:
+                progress.committed = spec.size
+                progress.report("completed", spec.size, spec.size, force=True)
+                return verified
+        # A previous sequential attempt retained no useful partial
+        # data; test current server capabilities on a fresh invocation.
+        if state is not None and state["mode"] == "sequential":
+            state = None
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            progress.check()
+            try:
+                if state is None:
+                    state = _probe(spec, directory, progress, attempt)
+                if not _check_path(verified):
+                    if state["mode"] == "persistent":
+                        _persistent(spec, directory, state, valid, progress, attempt)
+                        if not _check_path(verified):
+                            _assemble(spec, directory, state, progress)
+                    else:
+                        response, _ = _open_response(spec, _headers(), progress, attempt, 0)
+                        with response:
+                            _sequential(spec, directory, response, progress, attempt)
+                break
+            except _Transient:
+                progress.check()
+                state, valid = _inventory(directory, spec, progress)
+                progress.committed = sum(_block_length(spec, i) for i in valid)
+                if attempt == MAX_ATTEMPTS:
+                    raise DownloadError("Reconnect attempts exhausted; cache retained") from None
+                progress.report("retry_wait", progress.committed, spec.size,
+                                attempt=attempt, force=True)
+                _retry_wait(progress)
+        progress.committed = spec.size
+        progress.report("completed", spec.size, spec.size, force=True)
+        return verified
+    except DownloadCancelled:
+        _discard(directory, spec)
+        raise
+    except IntegrityError:
+        _discard(directory, spec)
+        raise
+
+
+@contextmanager
+def _verified_cache(spec, cache_directory, *, progress=None, restart=False):
+    """Keep the original OS lock through the consumer's use of the archive."""
+    progress = progress if progress is not None else DownloadProgress()
+    directory = Path(cache_directory).absolute()
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(_locked(directory))
+            verified = _download_locked(spec, directory, progress, restart)
+        except DownloadPaused:
+            progress.report("paused", progress.committed, spec.size, force=True)
+            raise
+        except DownloadCancelled:
+            progress.committed = 0
+            progress.report("cancelled", 0, spec.size, force=True)
+            raise
+        except DownloadError:
+            progress.report("failed", force=True)
+            raise
+        except OSError:
+            progress.report("failed", force=True)
+            raise DownloadError("Dependency cache or local I/O operation failed") from None
+
+        # Consumer exceptions are deliberately outside acquisition handlers.
+        # In particular, install cancellation must not discard this cache.
+        yield verified, directory
+
+
 def download(spec, cache_directory, *, progress=None, restart=False):
     """Return verified archive; never extract or execute it.
 
     Dedicated trusted local cache per asset/source. Consumers must reverify
-    the returned file in private installation staging.
+    the returned file in private installation staging. Use consume_verified
+    when ownership must extend through installation and cleanup.
     """
-    progress = progress if progress is not None else DownloadProgress()
-    directory = Path(cache_directory).absolute()
-    verified = directory / "archive.verified"
-    try:
-        with _locked(directory):
-            state, valid = _inventory(directory, spec, progress)
-            try:
-                progress.mode = state["mode"] if state else None
-                progress.committed = sum(_block_length(spec, i) for i in valid)
-                progress.report("preparing", progress.committed, spec.size, force=True)
-                progress.check()
-                if restart:
-                    _discard(directory, spec)
-                    state, valid = None, set()
-                    progress.mode = None
-                    progress.committed = 0
-                if _check_path(verified):
-                    try:
-                        _verify(verified, spec, progress)
-                    except IntegrityError:
-                        verified.unlink()
-                        # Local corruption of the assembled file can be repaired
-                        # without discarding independently checked blocks.
-                        if not valid:
-                            raise
-                    else:
-                        progress.committed = spec.size
-                        progress.report("completed", spec.size, spec.size, force=True)
-                        return verified
-                # A previous sequential attempt retained no useful partial
-                # data; test current server capabilities on a fresh invocation.
-                if state is not None and state["mode"] == "sequential":
-                    state = None
-                for attempt in range(1, MAX_ATTEMPTS + 1):
-                    progress.check()
-                    try:
-                        if state is None:
-                            state = _probe(spec, directory, progress, attempt)
-                        if not _check_path(verified):
-                            if state["mode"] == "persistent":
-                                _persistent(spec, directory, state, valid, progress, attempt)
-                                if not _check_path(verified):
-                                    _assemble(spec, directory, state, progress)
-                            else:
-                                response, _ = _open_response(spec, _headers(), progress, attempt, 0)
-                                with response:
-                                    _sequential(spec, directory, response, progress, attempt)
-                        break
-                    except _Transient:
-                        progress.check()
-                        state, valid = _inventory(directory, spec, progress)
-                        progress.committed = sum(_block_length(spec, i) for i in valid)
-                        if attempt == MAX_ATTEMPTS:
-                            raise DownloadError("Reconnect attempts exhausted; cache retained") from None
-                        progress.report("retry_wait", progress.committed, spec.size,
-                                        attempt=attempt, force=True)
-                        _retry_wait(progress)
-                progress.committed = spec.size
-                progress.report("completed", spec.size, spec.size, force=True)
-                return verified
-            except DownloadCancelled:
-                _discard(directory, spec)
-                raise
-            except IntegrityError:
-                _discard(directory, spec)
-                raise
-    except DownloadPaused:
-        progress.report("paused", progress.committed, spec.size, force=True)
-        raise
-    except DownloadCancelled:
-        progress.committed = 0
-        progress.report("cancelled", 0, spec.size, force=True)
-        raise
-    except DownloadError:
-        progress.report("failed", force=True)
-        raise
-    except OSError:
-        progress.report("failed", force=True)
-        raise DownloadError("Dependency cache or local I/O operation failed") from None
+    with _verified_cache(spec, cache_directory, progress=progress,
+                         restart=restart) as (verified, _):
+        return verified
+
+
+@dataclass(frozen=True)
+class CacheConsumption:
+    result: object
+    cache_cleanup_pending: bool
+
+
+def consume_verified(spec, cache_directory, consumer, *, progress=None,
+                     restart=False):
+    """Call a trusted installer under the cache lock; clean only on success.
+
+    Consumer must reverify the private staged copy and return only after
+    successful publication. Its failure/cancellation retains verified data.
+    Cleanup failure after publication is a warning, not installation failure.
+    Leave the lock file in place permanently to avoid split lock identities.
+    """
+    with _verified_cache(spec, cache_directory, progress=progress,
+                         restart=restart) as (verified, directory):
+        result = consumer(verified)
+        pending = False
+        try:
+            _discard(directory, spec)
+        except (OSError, DownloadError):
+            pending = True
+            logging.getLogger(__name__).warning(
+                "Dependency published; cache cleanup pending")
+        return CacheConsumption(result, pending)

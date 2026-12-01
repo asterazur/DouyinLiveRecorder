@@ -19,7 +19,8 @@ from urllib.request import Request, HTTPRedirectHandler, build_opener
 import zipfile
 
 from archive_extract import ArchiveError, ArchiveCancelled, extract_zip, _entry_parts
-from dependency_install import install_staged, publish_new, check_amd64_pe, verify_file
+from dependency_install import (install_staged, publish_new, check_amd64_pe,
+                                verify_file, install_cached)
 import archive_7z
 from dependency_sources import FFMPEG_SOURCES
 
@@ -348,7 +349,8 @@ _PINNED_FILES = {
 
 
 def _install(destination, expected_sha256, acquire, *, progress=None,
-             archive_format="zip", extractor=None, pinned_version=None):
+             archive_format="zip", extractor=None, pinned_version=None,
+             cleanup_warnings=None):
     _check(progress)
     _report(progress, "preparing")
     expected = _expected_digest(expected_sha256)
@@ -398,7 +400,7 @@ def _install(destination, expected_sha256, acquire, *, progress=None,
             stage_prefix=".ffmpeg-stage-",
             acquire=lambda archive: acquire(archive, expected),
             extract=extract, validate=validate, publish=_publish,
-            progress=progress)
+            progress=progress, cleanup_warnings=cleanup_warnings)
     except ArchiveError:
         raise
     except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, EOFError):
@@ -432,7 +434,7 @@ def install_from_archive(archive, expected_sha256, destination, *, progress=None
 
 
 def install_pinned_archive(archive, source, destination, *, extractor=None,
-                           progress=None):
+                           progress=None, cleanup_warnings=None):
     """Install an approved catalogue asset, with explicit archive format.
 
     This local entry point does not own or delete the downloader cache.
@@ -456,9 +458,36 @@ def install_pinned_archive(archive, source, destination, *, extractor=None,
         return _install(
             destination, source.download.sha256, acquire,
             archive_format=source.archive_format, extractor=extractor,
-            pinned_version=source.version, progress=progress)
+            pinned_version=source.version, progress=progress,
+            cleanup_warnings=cleanup_warnings)
 
     return _with_outcome(progress, operation)
+
+
+def install_pinned_dependency(source, cache_root, destination, *, extractor=None,
+                              download_progress=None, install_progress=None,
+                              restart=False):
+    """Coordinate one explicit catalogue source; no automatic fallback.
+
+    Download cancellation follows downloader policy. After acquisition,
+    installation cancellation/failure retains the verified cache.
+    """
+    if source not in FFMPEG_SOURCES:
+        raise ArchiveError("Unapproved pinned FFmpeg source")
+    if Path(destination).name.lower() != "ffmpeg":
+        raise ArchiveError("Destination directory must be named ffmpeg")
+    if source.archive_format == "7z" and extractor is None:
+        raise ArchiveError("Pinned 7z extractor required")
+    if install_progress is None and download_progress is not None:
+        install_progress = InstallProgress(
+            cancel_event=download_progress.cancel_event)
+    return install_cached(
+        source.download, cache_root, destination,
+        lambda archive, target, warnings: install_pinned_archive(
+            archive, source, target, extractor=extractor,
+            progress=install_progress, cleanup_warnings=warnings),
+        download_progress=download_progress, install_progress=install_progress,
+        restart=restart)
 
 
 def install_from_https(url, expected_sha256, destination, *, allowed_hosts,

@@ -2,9 +2,13 @@
 
 Only trusted callers choose the callbacks, destination and archive names.
 Acquisition must verify a pinned digest before extraction. Validation must
-finish before publication. This does not manage cache locks or repair yet.
+finish before publication. Coordinated installs hold destination and cache
+locks until publication and cleanup. Assisted repair is not implemented.
 """
+from contextlib import contextmanager, ExitStack
+from dataclasses import dataclass
 import hashlib
+import logging
 import os
 from pathlib import Path
 import stat
@@ -12,6 +16,7 @@ import struct
 import tempfile
 
 from archive_extract import ArchiveError, _check, _report
+from dependency_download import CacheBusy, _check_path, _locked, consume_verified
 
 
 def verify_file(path, size, expected, *, progress=None):
@@ -70,7 +75,8 @@ def publish_new(base, destination):
 
 
 def install_staged(destination, *, archive_name, stage_prefix, acquire,
-                   extract, validate, publish=publish_new, progress=None):
+                   extract, validate, publish=publish_new, progress=None,
+                   cleanup_warnings=None):
     """Private same-parent stage; callbacks acquire, extract and validate.
 
     validate returns (prepared directory, result). No final path is
@@ -87,8 +93,10 @@ def install_staged(destination, *, archive_name, stage_prefix, acquire,
         raise ArchiveError("Dependency destination already exists; not replaced")
     if os.name != "nt":
         raise ArchiveError("Installation is supported only on Windows")
-    with tempfile.TemporaryDirectory(prefix=stage_prefix, dir=parent) as tmp:
-        stage = Path(tmp)
+    temporary = tempfile.TemporaryDirectory(prefix=stage_prefix, dir=parent)
+    stage = Path(temporary.name)
+    published = False
+    try:
         archive = stage / archive_name
         acquire(archive)
         _check(progress)
@@ -101,4 +109,86 @@ def install_staged(destination, *, archive_name, stage_prefix, acquire,
         _report(progress, "publishing")
         _check(progress)
         publish(base, destination)
+        published = True
+    finally:
+        try:
+            temporary.cleanup()
+        except OSError:
+            if cleanup_warnings is not None:
+                cleanup_warnings.append("staging")
+            logging.getLogger(__name__).warning(
+                "Dependency %s; private staging cleanup pending",
+                "published" if published else "not published")
+            _report(progress, "staging_cleanup_warning", force=True)
     return result
+
+
+class DestinationBusy(ArchiveError):
+    """Another cooperating installer owns this installation destination."""
+
+
+@contextmanager
+def _destination_lock(destination):
+    lock_root = destination.parent / ".dependency-locks"
+    _check_path(lock_root, directory=True)
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(_locked(lock_root / destination.name.lower()))
+        except CacheBusy:
+            raise DestinationBusy("Dependency installation destination busy") from None
+        yield
+
+
+@dataclass(frozen=True)
+class CoordinatedInstall:
+    result: object
+    cache_cleanup_pending: bool
+    staging_cleanup_pending: bool
+
+
+def install_cached(spec, cache_root, destination, install, *,
+                   download_progress=None, install_progress=None, restart=False):
+    """Trusted local roots; one lock per destination and per asset/source.
+
+    Always acquire the destination lock first, then the source cache lock.
+    The install callback receives the verified archive, resolved destination
+    and a warning list. It must return only after successful publication.
+    Download and installation progress are separate operation scopes.
+    A caller supplying cancellation events should share the same event.
+    """
+    _check(install_progress)
+    if os.name != "nt":
+        raise ArchiveError("Installation is supported only on Windows")
+    destination = Path(destination)
+    if not destination.name or destination.name in (".", ".."):
+        raise ArchiveError("Invalid dependency destination")
+    if spec.source_id in (".", ".."):
+        raise ArchiveError("Invalid dependency cache identity")
+    try:
+        parent = destination.parent.resolve(strict=True)
+        if not parent.is_dir():
+            raise ArchiveError("Destination parent must be an existing directory")
+        destination = parent / destination.name
+        cache_root = Path(cache_root).absolute()
+        if not _check_path(cache_root, directory=True):
+            raise ArchiveError("Dedicated cache root must already exist")
+        cache_root = cache_root.resolve(strict=True)
+    except OSError:
+        raise ArchiveError("Dependency installation root unavailable") from None
+    lock_root = parent / ".dependency-locks"
+    if (cache_root == destination or destination in cache_root.parents
+            or cache_root in destination.parents
+            or cache_root == lock_root or lock_root in cache_root.parents
+            or cache_root in lock_root.parents):
+        raise ArchiveError("Cache root must be separate from destination and locks")
+    with _destination_lock(destination):
+        _check(install_progress)
+        if os.path.lexists(destination):
+            raise ArchiveError("Dependency destination already exists; not replaced")
+        warnings = []
+        consumed = consume_verified(
+            spec, cache_root / spec.source_id,
+            lambda archive: install(archive, destination, warnings),
+            progress=download_progress, restart=restart)
+        return CoordinatedInstall(consumed.result, consumed.cache_cleanup_pending,
+                                  "staging" in warnings)
