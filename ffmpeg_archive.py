@@ -54,7 +54,12 @@ class InstallProgress:
         if self.cancel_event is not None and self.cancel_event.is_set():
             raise ArchiveCancelled("FFmpeg installation cancelled")
 
-    def report(self, phase, done=None, total=None, *, force=False):
+    def report_percent(self, phase, percent, *, source):
+        """Native phase percentage, not a byte count or throughput."""
+        self.report(phase, force=True, percent=percent, percent_source=source)
+
+    def report(self, phase, done=None, total=None, *, force=False,
+               percent=None, percent_source=None):
         now = time.monotonic()
         if phase != self.phase:
             self.phase = phase
@@ -71,6 +76,9 @@ class InstallProgress:
             "phase_elapsed_seconds": round(elapsed, 3),
             "bytes_per_second": speed,
         }
+        if percent is not None:
+            snapshot["percent"] = percent
+            snapshot["percent_source"] = percent_source
         if self.callback is not None:
             try:
                 self.callback(snapshot)

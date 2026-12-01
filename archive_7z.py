@@ -193,7 +193,37 @@ def _verify_pinned(path, size, expected, progress):
         raise ArchiveError("Pinned 7z input SHA-256 mismatch")
 
 
-def _run_owned(args, cwd, progress, *, timeout, limit=MAX_LISTING_BYTES):
+class _NativePercent:
+    """Parse only the observed SDK line-start, space-padded percent token.
+
+    CR and LF reset the prefix, including the CR-space-CR erasure.
+    Pipe read boundaries are immaterial. Ignore names, scan lines,
+    duplicate/regressing values and unknown formats. Reserve 100 for
+    confirmed process success, never for a live native report.
+    """
+    def __init__(self):
+        self.prefix = bytearray()
+        self.last = -1
+
+    def feed(self, data):
+        values = []
+        for byte in data:
+            if byte in (10, 13):
+                self.prefix.clear()
+            elif len(self.prefix) < 4:
+                self.prefix.append(byte)
+                if len(self.prefix) == 4:
+                    token = bytes(self.prefix)
+                    if re.fullmatch(rb" {0,2}[0-9]{1,3}%", token):
+                        value = int(token[:-1])
+                        if self.last < value < 100:
+                            self.last = value
+                            values.append(value)
+        return values
+
+
+def _run_owned(args, cwd, progress, *, timeout, limit=MAX_LISTING_BYTES,
+               numeric_progress=False):
     """Bound each output stream, check cancellation, own only this child.
 
     The reviewed SDK executable is a direct native child, not a shell
@@ -201,6 +231,23 @@ def _run_owned(args, cwd, progress, *, timeout, limit=MAX_LISTING_BYTES):
     """
     _check(progress)
     buffers = [bytearray(), bytearray()]
+    buffer_lock = threading.Lock()
+    reporter = getattr(progress, "report_percent", None)
+    parser = _NativePercent() if numeric_progress and callable(reporter) else None
+    consumed = 0
+
+    def report_stdout():
+        nonlocal consumed
+        if parser is None:
+            return
+        with buffer_lock:
+            data = bytes(buffers[0][consumed:])
+            consumed += len(data)
+        # Deliver callbacks on this owner thread, not the pipe readers.
+        for value in parser.feed(data):
+            _check(progress)
+            reporter("extracting", value, source="native")
+
     overflow = threading.Event()
     read_error = threading.Event()
 
@@ -213,7 +260,8 @@ def _run_owned(args, cwd, progress, *, timeout, limit=MAX_LISTING_BYTES):
                 if len(buffer) + len(data) > limit:
                     overflow.set()
                     return
-                buffer.extend(data)
+                with buffer_lock:
+                    buffer.extend(data)
         except (OSError, ValueError):
             read_error.set()
 
@@ -237,6 +285,8 @@ def _run_owned(args, cwd, progress, *, timeout, limit=MAX_LISTING_BYTES):
                     raise ArchiveError("7z subprocess output limit or read failure")
                 if time.monotonic() >= deadline:
                     raise ArchiveError("7z subprocess timed out")
+                report_stdout()
+                _check(progress)
                 time.sleep(0.05)
             for reader in readers:
                 reader.join(max(0, deadline - time.monotonic()))
@@ -246,6 +296,10 @@ def _run_owned(args, cwd, progress, *, timeout, limit=MAX_LISTING_BYTES):
                 raise ArchiveError("7z subprocess output limit or read failure")
             if child.returncode != 0 or buffers[1]:
                 raise ArchiveError("7z subprocess failed or reported diagnostics")
+            report_stdout()
+            _check(progress)
+            if parser is not None:
+                reporter("extracting", 100, source="process_exit")
             return bytes(buffers[0])
         finally:
             if child.poll() is None:
@@ -347,13 +401,13 @@ def extract_7z(archive, root, *, extractor, progress=None):
             _verify_pinned(tool, EXTRACTOR_SIZE, EXTRACTOR_SHA256, progress)
             _check(progress)
             root.mkdir()
-            # No overwrite; output starts empty. Extraction progress is
-            # indeterminate until actual SDK progress format is validated.
+            # No overwrite; output starts empty. Native percentages are
+            # separate from the independently measured verification bytes.
             _report(progress, "extracting", force=True)
             _run_owned(
-                [str(tool), "x", "-t7z", "-sccUTF-8", "-bsp0", "-y",
+                [str(tool), "x", "-t7z", "-sccUTF-8", "-bsp1", "-y",
                  "-aos", "-o" + str(root), "--", str(archive)],
-                tool.parent, progress, timeout=600)
+                tool.parent, progress, timeout=600, numeric_progress=True)
             _check(progress)
             verify_tree(root, entries, progress=progress)
             _verify_pinned(archive, ARCHIVE_SIZE, ARCHIVE_SHA256, progress)
