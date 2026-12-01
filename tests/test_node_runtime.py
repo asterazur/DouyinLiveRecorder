@@ -59,71 +59,101 @@ class NodeRuntimeTests(unittest.TestCase):
             run.assert_not_called()
 
     @unittest.skipUnless(os.name == "nt", "Windows discovery")
-    def test_local_preferred(self):
+    def test_local_only(self):
         local = self.make(self.local)
         self.make(self.system)
-        with patch.object(nr, "_probe", return_value="v24.22.0") as probe:
-            result = nr.select_node(self.root, search_path=str(self.system.parent))
+        with patch.dict(os.environ, {"PATH": str(self.system.parent)}), \
+                patch.object(nr, "_probe", return_value="v24.22.0") as probe:
+            before = dict(os.environ)
+            result = nr.select_node(self.root)
+            self.assertEqual(dict(os.environ), before)
         self.assertEqual(result, nr.NodeSelection(
-            nr.NodeRuntime(local, "v24.22.0", "local"), "valid", 0))
+            nr.NodeRuntime(local, "v24.22.0"), "valid"))
         probe.assert_called_once_with(local, None)
 
     @unittest.skipUnless(os.name == "nt", "Windows discovery")
-    def test_missing_local_uses_system(self):
-        system = self.make(self.system)
-        with patch.object(nr, "_probe", return_value="v22.1.0"):
-            result = nr.select_node(self.root, search_path=str(self.system.parent))
-        self.assertEqual(result, nr.NodeSelection(
-            nr.NodeRuntime(system, "v22.1.0", "system"), "missing", 1))
+    def test_missing_local_ignores_system(self):
+        self.make(self.system)
+        with patch.dict(os.environ, {"PATH": str(self.system.parent)}), \
+                patch.object(nr, "_probe") as run:
+            self.assertEqual(nr.select_node(self.root),
+                             nr.NodeSelection(None, "missing"))
+            run.assert_not_called()
 
     @unittest.skipUnless(os.name == "nt", "Windows discovery")
-    def test_invalid_local_not_retried_or_changed(self):
+    def test_invalid_local_ignores_system_and_preserves_files(self):
         local = self.make(self.local)
-        system = self.make(self.system)
+        self.make(self.system)
         before = local.read_bytes()
-        def probe(path, progress):
-            if path == local:
-                raise ArchiveError("incompatible")
-            self.assertEqual(path, system)
-            return "v24.22.0"
-        with patch.object(nr, "_probe", side_effect=probe) as run:
-            result = nr.select_node(self.root, search_path=os.pathsep.join(
-                [str(local.parent), str(system.parent)]))
-        self.assertEqual(result.local_status, "invalid")
-        self.assertEqual(result.runtime.executable, system)
-        self.assertEqual(run.call_count, 2)
+        with patch.dict(os.environ, {"PATH": str(self.system.parent)}), \
+                patch.object(nr, "_probe", side_effect=ArchiveError("bad")) as run:
+            self.assertEqual(nr.select_node(self.root),
+                             nr.NodeSelection(None, "invalid"))
+            run.assert_called_once_with(local, None)
         self.assertEqual(local.read_bytes(), before)
 
     @unittest.skipUnless(os.name == "nt", "Windows discovery")
     def test_partial_local_directory_invalid(self):
         self.local.parent.mkdir()
-        result = nr.select_node(self.root, search_path="")
-        self.assertEqual(result, nr.NodeSelection(None, "invalid", 0))
-
-    @unittest.skipUnless(os.name == "nt", "Windows discovery")
-    def test_no_relative_path_or_cwd_search(self):
         with patch.object(nr, "_probe") as run:
-            result = nr.select_node(self.root, search_path=";.;relative;")
-        self.assertEqual(result, nr.NodeSelection(None, "missing", 0))
-        run.assert_not_called()
+            self.assertEqual(nr.select_node(self.root),
+                             nr.NodeSelection(None, "invalid"))
+            run.assert_not_called()
 
     @unittest.skipUnless(os.name == "nt", "Windows discovery")
-    def test_duplicate_invalid_system_candidate(self):
-        self.make(self.system)
-        with patch.object(nr, "_probe", side_effect=ArchiveError("bad")) as run:
-            result = nr.select_node(self.root, search_path=os.pathsep.join(
-                [str(self.system.parent)] * 2))
-        self.assertEqual(result, nr.NodeSelection(None, "missing", 1))
-        run.assert_called_once()
+    def test_local_directory_is_file(self):
+        self.local.parent.write_bytes(b"keep")
+        with patch.object(nr, "_probe") as run:
+            self.assertEqual(nr.select_node(self.root),
+                             nr.NodeSelection(None, "invalid"))
+            run.assert_not_called()
+        self.assertEqual(self.local.parent.read_bytes(), b"keep")
+
+    @unittest.skipUnless(os.name == "nt", "Windows discovery")
+    def test_non_plain_local_refused(self):
+        self.make(self.local)
+        with patch.object(nr, "_plain_local", return_value=False), \
+                patch.object(nr, "_probe") as run:
+            self.assertEqual(nr.select_node(self.root),
+                             nr.NodeSelection(None, "invalid"))
+            run.assert_not_called()
+
+    @unittest.skipUnless(os.name == "nt", "Windows discovery")
+    def test_relocated_root_resolves_new_path(self):
+        first = self.root / "first"
+        original = self.make(first / "node" / "node.exe")
+        second = self.root / "moved \u00e4"
+        with patch.object(nr, "_probe", return_value="v24.22.0") as run:
+            self.assertEqual(nr.select_node(first).runtime.executable, original)
+            first.rename(second)
+            moved = (second / "node" / "node.exe").resolve()
+            self.assertEqual(nr.select_node(second).runtime.executable, moved)
+        self.assertEqual([call.args[0] for call in run.call_args_list],
+                         [original, moved])
 
     @unittest.skipUnless(os.name == "nt", "Windows discovery")
     def test_cancel_not_treated_as_incompatible(self):
         self.make(self.local)
-        self.make(self.system)
         with patch.object(nr, "_probe", side_effect=ArchiveCancelled("stop")) as run:
             with self.assertRaises(ArchiveCancelled):
-                nr.select_node(self.root, search_path=str(self.system.parent))
+                nr.select_node(self.root)
         run.assert_called_once()
+
+    @unittest.skipUnless(os.name == "nt", "Windows discovery")
+    def test_cancel_after_probe(self):
+        self.make(self.local)
+        cancel = threading.Event()
+        def probe(*args):
+            cancel.set()
+            return "v24.22.0"
+        with patch.object(nr, "_probe", side_effect=probe):
+            with self.assertRaises(ArchiveCancelled):
+                nr.select_node(self.root, progress=InstallProgress(cancel_event=cancel))
+
+    @unittest.skipUnless(os.name == "nt", "Windows discovery")
+    def test_missing_root_is_error_not_missing_dependency(self):
+        with self.assertRaisesRegex(ArchiveError, "root unavailable"):
+            nr.select_node(self.root / "absent")
 
     def test_pre_cancel(self):
         cancel = threading.Event()

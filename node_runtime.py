@@ -1,9 +1,8 @@
-"""Discover a compatible Windows Node executable without changing PATH.
+"""Validate only the Node executable inside this portable recorder.
 
-The caller supplies a trusted recorder root and trusted process PATH.
-Discovery executes only explicit native node.exe candidates after PE checks.
-This is compatibility testing, not publisher authentication of existing
-local/system installations. No install, repair or ExecJS import occurs here.
+The caller supplies a trusted recorder root. No PATH discovery, system
+runtime fallback, installation, repair or ExecJS import occurs here.
+Compatibility testing is not publisher authentication of existing files.
 """
 from dataclasses import dataclass
 import json
@@ -35,14 +34,12 @@ EXPECTED_HASH = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015a
 class NodeRuntime:
     executable: Path
     version: str
-    origin: str
 
 
 @dataclass(frozen=True)
 class NodeSelection:
     runtime: NodeRuntime | None
     local_status: str
-    system_checked: int
 
 
 def _plain_local(path, *, directory=False):
@@ -83,66 +80,46 @@ def _probe(executable, progress=None):
     return version
 
 
-def select_node(recorder_root, *, search_path=None, progress=None):
-    """Prefer local node/node.exe, then explicit absolute PATH entries.
+def select_node(recorder_root, *, progress=None):
+    """Validate only recorder_root/node/node.exe, never search elsewhere.
 
     Missing local directory and invalid local directory are distinct.
-    Never change environment, silently repair, search the current working
-    directory, invoke a shim script, or launch a non-Node JS engine.
+    Refuse reparse points and hard-linked local executables. Do not repair
+    or modify the environment. The trusted root is resolved on each call,
+    so moving a portable installation does not retain its former path.
     """
     _check(progress)
     if os.name != "nt":
         raise ArchiveError("Node selection is supported only on Windows")
-    root = Path(recorder_root).resolve(strict=True)
+    try:
+        root = Path(recorder_root).resolve(strict=True)
+    except (OSError, ValueError, RuntimeError):
+        raise ArchiveError("Recorder root unavailable") from None
     if not root.is_dir():
         raise ArchiveError("Recorder root unavailable")
+
     local = root / "node"
     local_exe = local / "node.exe"
-    local_status = "missing"
-    seen = set()
+    try:
+        local.lstat()
+    except FileNotFoundError:
+        _check(progress)
+        return NodeSelection(None, "missing")
+    except OSError:
+        _check(progress)
+        return NodeSelection(None, "invalid")
 
     try:
-        if os.path.lexists(local):
-            local_status = "invalid"
-            if _plain_local(local, directory=True) and _plain_local(local_exe):
-                candidate = local_exe.resolve(strict=True)
-                seen.add(candidate)
-                version = _probe(candidate, progress)
-                return NodeSelection(NodeRuntime(candidate, version, "local"),
-                                     "valid", 0)
+        if not _plain_local(local, directory=True) or not _plain_local(local_exe):
+            raise ArchiveError("Invalid local Node directory or executable")
+        candidate = local_exe.resolve(strict=True)
+        if candidate.parent != local or candidate.name.lower() != "node.exe":
+            raise ArchiveError("Node executable is outside local directory")
+        version = _probe(candidate, progress)
+        _check(progress)
+        return NodeSelection(NodeRuntime(candidate, version), "valid")
     except ArchiveCancelled:
         raise
-    except (ArchiveError, OSError, ValueError):
-        local_status = "invalid"
-
-    # Do not retry the rejected local executable via a PATH alias.
-    try:
-        seen.add(local_exe.resolve(strict=True))
-    except (OSError, ValueError, RuntimeError):
-        pass
-    if search_path is None:
-        search_path = os.environ.get("PATH", "")
-    checked = 0
-    for entry in search_path.split(os.pathsep):
+    except (ArchiveError, OSError, ValueError, RuntimeError):
         _check(progress)
-        entry = entry.strip().strip('"')
-        if not entry:
-            continue
-        try:
-            directory = Path(entry)
-            if not directory.is_absolute():
-                continue
-            candidate = (directory / "node.exe").resolve(strict=True)
-            if candidate in seen or not candidate.is_file():
-                continue
-            seen.add(candidate)
-            checked += 1
-            version = _probe(candidate, progress)
-            return NodeSelection(NodeRuntime(candidate, version, "system"),
-                                 local_status, checked)
-        except ArchiveCancelled:
-            raise
-        except (ArchiveError, OSError, ValueError, RuntimeError):
-            continue
-    _check(progress)
-    return NodeSelection(None, local_status, checked)
+        return NodeSelection(None, "invalid")
