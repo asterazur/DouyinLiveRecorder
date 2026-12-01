@@ -8,8 +8,10 @@ import json
 import os
 from pathlib import Path
 import zipfile
+import stat
+import zlib
 
-from archive_extract import ArchiveError, ArchiveCancelled, extract_zip, _check, _report
+from archive_extract import ArchiveError, ArchiveCancelled, extract_zip, _entry_parts, _check, _report
 from dependency_install import (InstallProgress, copy_and_verify, verify_file,
                                 check_amd64_pe, install_staged, install_cached)
 from dependency_process import run_owned_native
@@ -38,6 +40,90 @@ def _extract(archive, unpacked, progress):
             raise ArchiveError("Unexpected pinned Node archive inventory")
     extract_zip(archive, unpacked, progress=progress,
                 max_entries=ENTRY_COUNT, max_expanded=EXPANDED_SIZE)
+
+
+def _verify_distribution(archive, base, progress=None, *, published=False):
+    """Read back every installed file against the pinned ZIP's inventory/CRC.
+
+    The ZIP was independently SHA-256 verified before extraction. CRC here
+    detects readback errors, not malicious modifications to trusted staging.
+    After rename, finish verification even if a late cancel is requested.
+    This is not a guarantee of persistence through power or media failure.
+    """
+    phase = "verifying_publication" if published else "verifying_extraction"
+
+    def check():
+        if not published:
+            _check(progress)
+
+    def regular(path, directory):
+        info = path.lstat()
+        if (getattr(info, "st_file_attributes", 0) & 0x400
+                or not (stat.S_ISDIR(info.st_mode) if directory
+                        else stat.S_ISREG(info.st_mode))
+                or (not directory and info.st_nlink != 1)):
+            raise ArchiveError("Unexpected Node distribution entry type")
+        return info
+
+    files = {}
+    directories = {()}
+    with zipfile.ZipFile(archive) as z:
+        for entry in z.infolist():
+            check()
+            parts = tuple(_entry_parts(entry))
+            if parts[0] != WRAPPER or (len(parts) == 1 and not entry.is_dir()):
+                raise ArchiveError("Unexpected Node distribution wrapper")
+            relative = parts[1:]
+            for length in range(len(relative)):
+                directories.add(relative[:length])
+            if entry.is_dir():
+                directories.add(relative)
+            else:
+                files[relative] = (entry.file_size, entry.CRC)
+
+    total = sum(size for size, _ in files.values())
+    done = 0
+    seen_files = set()
+    seen_dirs = set()
+    pending = [(base, ())]
+    _report(progress, phase, 0, total, force=True)
+    while pending:
+        check()
+        directory, prefix = pending.pop()
+        regular(directory, True)
+        seen_dirs.add(prefix)
+        for path in directory.iterdir():
+            check()
+            relative = prefix + (path.name,)
+            if relative in directories:
+                regular(path, True)
+                pending.append((path, relative))
+                continue
+            if relative not in files:
+                raise ArchiveError("Unexpected Node distribution entry")
+            size, expected_crc = files[relative]
+            if regular(path, False).st_size != size:
+                raise ArchiveError("Node distribution file size mismatch")
+            crc = count = 0
+            with path.open("rb") as reader:
+                while True:
+                    check()
+                    block = reader.read(1024 * 1024)
+                    if not block:
+                        break
+                    count += len(block)
+                    if count > size:
+                        raise ArchiveError("Node distribution file size mismatch")
+                    crc = zlib.crc32(block, crc)
+                    done += len(block)
+                    _report(progress, phase, done, total)
+            if count != size or crc & 0xffffffff != expected_crc:
+                raise ArchiveError("Node distribution readback CRC/size mismatch")
+            seen_files.add(relative)
+    check()
+    if seen_files != files.keys() or seen_dirs != directories or done != total:
+        raise ArchiveError("Incomplete Node distribution inventory")
+    _report(progress, phase, done, total, force=True)
 
 
 def _layout(unpacked):
@@ -107,6 +193,7 @@ def install_pinned_archive(archive, destination, *, progress=None,
         _report(progress, "validating_layout")
         base = _layout(unpacked)
         _check(progress)
+        _verify_distribution(unpacked.parent / "verified.zip", base, progress)
         _report(progress, "validating_architecture")
         check_amd64_pe(base / "node.exe")
         _report(progress, "validating_fingerprint")
@@ -114,6 +201,16 @@ def install_pinned_archive(archive, destination, *, progress=None,
                     progress=progress)
         _check(progress)
         return base, _run_checks(base, progress)
+
+    def verify_published(staged_archive, target):
+        try:
+            _verify_distribution(staged_archive, target, progress, published=True)
+        except (ArchiveError, OSError, ValueError, zipfile.BadZipFile, RuntimeError, EOFError):
+            # Preserve the published directory as evidence and retain the
+            # verified source cache. Do not silently remove or reuse it.
+            raise ArchiveError(
+                "Published Node distribution verification failed; "
+                "destination requires inspection or repair") from None
 
     try:
         _check(progress)
@@ -125,6 +222,7 @@ def install_pinned_archive(archive, destination, *, progress=None,
             stage_prefix=".node-stage-", acquire=acquire,
             extract=lambda path, root: _extract(path, root, progress),
             validate=validate, progress=progress,
+            verify_published=verify_published,
             cleanup_warnings=cleanup_warnings)
     except (ArchiveCancelled, KeyboardInterrupt):
         _report(progress, "cancelled", force=True)

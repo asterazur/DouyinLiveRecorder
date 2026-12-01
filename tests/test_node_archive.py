@@ -1,6 +1,7 @@
 """Offline Node installer and runtime probe regression tests."""
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -67,6 +68,94 @@ class NodeTests(unittest.TestCase):
             (base / "node_modules/npm/LICENSE").unlink()
             with self.assertRaisesRegex(ArchiveError, "notice"):
                 node._layout(unpacked)
+
+    def test_distribution_readback_complete(self):
+        _, base = self.make_layout()
+        node._verify_distribution(self.archive, base)
+
+    def test_distribution_readback_missing(self):
+        _, base = self.make_layout()
+        (base / "README.md").unlink()
+        with self.assertRaisesRegex(ArchiveError, "inventory"):
+            node._verify_distribution(self.archive, base)
+
+    def test_distribution_readback_truncated(self):
+        _, base = self.make_layout()
+        (base / "README.md").write_bytes(b"")
+        with self.assertRaisesRegex(ArchiveError, "size"):
+            node._verify_distribution(self.archive, base)
+
+    def test_distribution_readback_corrupt_same_size(self):
+        _, base = self.make_layout()
+        (base / "README.md").write_bytes(b"wrong!")
+        with self.assertRaisesRegex(ArchiveError, "CRC"):
+            node._verify_distribution(self.archive, base)
+
+    def test_distribution_readback_extra(self):
+        _, base = self.make_layout()
+        (base / "unexpected").write_bytes(b"extra")
+        with self.assertRaisesRegex(ArchiveError, "Unexpected"):
+            node._verify_distribution(self.archive, base)
+
+    def test_distribution_readback_late_cancel(self):
+        _, base = self.make_layout()
+        cancel = threading.Event()
+        cancel.set()
+        progress = inst.InstallProgress(cancel_event=cancel)
+        with self.assertRaises(ArchiveCancelled):
+            node._verify_distribution(self.archive, base, progress)
+        node._verify_distribution(self.archive, base, progress, published=True)
+
+    @unittest.skipUnless(os.name == "nt", "Windows publication")
+    def test_missing_staged_file_refuses_publication(self):
+        original = node._extract
+        def damaged(archive, root, progress):
+            original(archive, root, progress)
+            (root / node.WRAPPER / "node_modules/npm/extra.js").unlink()
+        # README and the required notices must remain intact so the
+        # independent distribution verification, not _layout, fails.
+        with zipfile.ZipFile(self.archive, "a") as z:
+            z.writestr(node.WRAPPER + "/node_modules/npm/extra.js", b"extra")
+        self.files["node_modules/npm/extra.js"] = b"extra"
+        data = self.archive.read_bytes()
+        self.source = DependencySource("node", "24.22.0", "zip",
+            dl.DownloadSpec("node-test", "https://example.test/node.zip",
+                            hashlib.sha256(data).hexdigest(), len(data),
+                            frozenset({"example.test"})))
+        with self.fixture(), patch.object(node, "_extract", side_effect=damaged), \
+                patch.object(node, "_run_checks") as run:
+            with self.assertRaisesRegex(ArchiveError, "inventory"):
+                node.install_pinned_archive(self.archive, self.dest)
+            run.assert_not_called()
+        self.assertFalse(self.dest.exists())
+        self.assertFalse(list(self.root.glob(".node-stage-*")))
+
+    @unittest.skipUnless(os.name == "nt", "Windows publication")
+    def test_postpublication_failure_retains_cache_and_destination(self):
+        cache_root = self.root / "cache"
+        cache = cache_root / self.source.download.source_id
+        cache.mkdir(parents=True)
+        spec = self.source.download
+        state = dict(dl._identity(spec), mode="persistent", etag='"test"',
+                     resource="a" * 64)
+        (cache / "download_state.json").write_text(json.dumps(state), encoding="utf-8")
+        (cache / "archive.verified").write_bytes(self.archive.read_bytes())
+        events = []
+        def report(event):
+            events.append(event["phase"])
+            if event["phase"] == "verifying_publication":
+                (self.dest / "README.md").unlink(missing_ok=True)
+        with self.fixture(), patch.object(node, "_run_checks", return_value="v24.22.0"), \
+                patch.object(dl, "_open_response", side_effect=AssertionError("network")):
+            with self.assertRaisesRegex(ArchiveError, "destination requires"):
+                node.install_pinned_dependency(cache_root, self.dest,
+                    install_progress=inst.InstallProgress(report))
+        self.assertTrue(self.dest.is_dir())
+        self.assertTrue((cache / "archive.verified").is_file())
+        self.assertNotIn("completed", events)
+        self.assertFalse(list(self.root.glob(".node-stage-*")))
+        with inst._destination_lock(self.dest), dl._locked(cache):
+            pass
 
     def test_probe_environment_not_inherited(self):
         with patch.dict(os.environ, {"NODE_OPTIONS": "--require bad",

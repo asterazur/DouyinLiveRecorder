@@ -170,12 +170,15 @@ def publish_new(base, destination):
 
 def install_staged(destination, *, archive_name, stage_prefix, acquire,
                    extract, validate, publish=publish_new, progress=None,
-                   cleanup_warnings=None):
+                   cleanup_warnings=None, verify_published=None):
     """Private same-parent stage; callbacks acquire, extract and validate.
 
     validate returns (prepared directory, result). No final path is
     published until validation succeeds and the last cancellation check
     passes. A successful rename wins over subsequent cancellation.
+    Optional verify_published(archive, destination) must succeed before
+    returning success. On failure retain the destination for inspection;
+    coordinated callers retain the verified cache. No automatic deletion.
     """
     _check(progress)
     destination = Path(destination)
@@ -204,6 +207,8 @@ def install_staged(destination, *, archive_name, stage_prefix, acquire,
         _check(progress)
         publish(base, destination)
         published = True
+        if verify_published is not None:
+            verify_published(archive, destination)
     finally:
         try:
             temporary.cleanup()
