@@ -11,9 +11,7 @@ import http.client
 import os
 from pathlib import Path
 import re
-import struct
 import subprocess
-import tempfile
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit
@@ -21,6 +19,9 @@ from urllib.request import Request, HTTPRedirectHandler, build_opener
 import zipfile
 
 from archive_extract import ArchiveError, ArchiveCancelled, extract_zip, _entry_parts
+from dependency_install import install_staged, publish_new, check_amd64_pe, verify_file
+import archive_7z
+from dependency_sources import FFMPEG_SOURCES
 
 CHUNK = 1024 * 1024
 MAX_ARCHIVE = 512 * CHUNK
@@ -258,22 +259,7 @@ def _layout(root):
 
 
 def _check_amd64_pe(path, *, dll=False):
-    with path.open("rb") as stream:
-        header = stream.read(64)
-        if len(header) != 64 or header[:2] != b"MZ":
-            raise ArchiveError("FFmpeg binary is not a Windows PE file")
-        offset = struct.unpack_from("<I", header, 60)[0]
-        if not 64 <= offset <= 1024 * 1024:
-            raise ArchiveError("Invalid PE header offset")
-        stream.seek(offset)
-        pe = stream.read(26)
-    if (len(pe) != 26 or pe[:4] != b"PE\0\0"
-            or struct.unpack_from("<H", pe, 4)[0] != 0x8664
-            or struct.unpack_from("<H", pe, 24)[0] != 0x20b):
-        raise ArchiveError("FFmpeg binary is not Windows AMD64/PE32+")
-    characteristics = struct.unpack_from("<H", pe, 22)[0]
-    if not characteristics & 2 or bool(characteristics & 0x2000) != dll:
-        raise ArchiveError("Unexpected PE executable/DLL characteristics")
+    return check_amd64_pe(path, dll=dll)
 
 
 def _check_binaries(base, *, progress=None):
@@ -350,60 +336,69 @@ def _run_cancellable(exe, base, argument, progress):
 
 
 def _publish(base, destination):
-    # Windows rename is a same-volume, no-replace directory operation.
-    # POSIX rename may replace an empty directory; do not use it here.
-    if os.name != "nt":
-        raise ArchiveError("Final installation is supported only on Windows")
-    if os.path.lexists(destination):
-        raise ArchiveError("FFmpeg destination already exists; not replaced")
-    try:
-        os.rename(base, destination)
-    except OSError:
-        raise ArchiveError("Could not publish FFmpeg without replacing destination") from None
+    return publish_new(base, destination)
 
 
-def _install(destination, expected_sha256, acquire, *, progress=None):
+_PINNED_FILES = {
+    "ffmpeg.exe": (110590976, "ed8f66cb877087a96f5bbb40a2944f0e764f2ad8870d5cb647360d912e62bc07"),
+    "ffplay.exe": (112080896, "b548206c6ecfef75675816c04eda3ca7414dea31ce02ddfc016fd804e0c6a897"),
+    "ffprobe.exe": (110374912, "df0199f606faa88e9ad192732a7c3987acfb647663534c297772e17730611a08"),
+    "LICENSE": (35147, "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"),
+}
+
+
+def _install(destination, expected_sha256, acquire, *, progress=None,
+             archive_format="zip", extractor=None, pinned_version=None):
     _check(progress)
     _report(progress, "preparing")
     expected = _expected_digest(expected_sha256)
     destination = Path(destination)
     if destination.name.lower() != "ffmpeg":
         raise ArchiveError("Destination directory must be named ffmpeg")
+    if archive_format not in ("zip", "7z"):
+        raise ArchiveError("Unsupported FFmpeg archive format")
+    if archive_format == "7z" and (extractor is None or pinned_version != "9.1"
+                                   or expected != archive_7z.ARCHIVE_SHA256):
+        raise ArchiveError("Pinned 7z archive and extractor required")
+
+    def extract(archive, unpacked):
+        if archive_format == "7z":
+            archive_7z.extract_7z(archive, unpacked, extractor=extractor,
+                                  progress=progress)
+        elif progress is None:
+            _extract_verified(archive, unpacked)
+        else:
+            _extract_verified(archive, unpacked, progress=progress)
+
+    def validate(unpacked):
+        _report(progress, "validating_layout")
+        base = _layout(unpacked)
+        _check(progress)
+        _report(progress, "validating_architecture")
+        if progress is None:
+            _check_binaries(base)
+        else:
+            _check_binaries(base, progress=progress)
+        if pinned_version is not None:
+            _report(progress, "validating_fingerprint")
+            for name, (size, digest) in _PINNED_FILES.items():
+                verify_file(base / name, size, digest, progress=progress)
+        _check(progress)
+        version = (_run_checks(base) if progress is None
+                   else _run_checks(base, progress=progress))
+        if pinned_version is not None and not re.match(
+                r"^ffmpeg version " + re.escape(pinned_version) + r"(?:[-\s]|$)",
+                version):
+            raise ArchiveError("Pinned FFmpeg runtime version mismatch")
+        return base, version
+
     try:
-        parent = destination.parent.resolve(strict=True)
-        if not parent.is_dir():
-            raise ArchiveError("Destination parent must be an existing directory")
-        destination = parent / destination.name
-        if os.path.lexists(destination):
-            raise ArchiveError("FFmpeg destination already exists; not replaced")
-        if os.name != "nt":
-            raise ArchiveError("Installation is supported only on Windows")
-        with tempfile.TemporaryDirectory(prefix=".ffmpeg-stage-", dir=parent) as tmp:
-            stage = Path(tmp)
-            archive = stage / "verified.zip"
-            acquire(archive, expected)
-            unpacked = stage / "unpacked"
-            _check(progress)
-            if progress is None:
-                _extract_verified(archive, unpacked)
-            else:
-                _extract_verified(archive, unpacked, progress=progress)
-            _check(progress)
-            _report(progress, "validating_layout")
-            base = _layout(unpacked)
-            _check(progress)
-            _report(progress, "validating_architecture")
-            if progress is None:
-                _check_binaries(base)
-                version = _run_checks(base)
-            else:
-                _check_binaries(base, progress=progress)
-                version = _run_checks(base, progress=progress)
-            _report(progress, "publishing")
-            # Last cancellation point: publication itself is atomic.
-            _check(progress)
-            _publish(base, destination)
-        return version
+        return install_staged(
+            destination, archive_name="verified." + archive_format,
+            stage_prefix=".ffmpeg-stage-",
+            acquire=lambda archive: acquire(archive, expected),
+            extract=extract, validate=validate, publish=_publish,
+            progress=progress)
     except ArchiveError:
         raise
     except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, EOFError):
@@ -436,6 +431,36 @@ def install_from_archive(archive, expected_sha256, destination, *, progress=None
         destination, expected_sha256, acquire, progress=progress))
 
 
+def install_pinned_archive(archive, source, destination, *, extractor=None,
+                           progress=None):
+    """Install an approved catalogue asset, with explicit archive format.
+
+    This local entry point does not own or delete the downloader cache.
+    Copy and hash the exact bytes into private staging before extracting.
+    """
+    def operation():
+        _check(progress)
+        if source not in FFMPEG_SOURCES:
+            raise ArchiveError("Unapproved pinned FFmpeg source")
+        if source.archive_format == "7z" and extractor is None:
+            raise ArchiveError("Pinned 7z extractor required")
+        local = Path(archive)
+
+        def acquire(output, expected):
+            with local.open("rb") as reader:
+                if os.fstat(reader.fileno()).st_size != source.download.size:
+                    raise ArchiveError("Pinned FFmpeg archive size mismatch")
+                _copy_and_verify(reader, output, expected,
+                                 length=source.download.size, progress=progress)
+
+        return _install(
+            destination, source.download.sha256, acquire,
+            archive_format=source.archive_format, extractor=extractor,
+            pinned_version=source.version, progress=progress)
+
+    return _with_outcome(progress, operation)
+
+
 def install_from_https(url, expected_sha256, destination, *, allowed_hosts,
                        progress=None):
     """Download a pinned ZIP from explicitly trusted HTTPS hosts."""
@@ -453,6 +478,8 @@ def console_progress(snapshot):
     speed = snapshot["bytes_per_second"]
     elapsed = snapshot["elapsed_seconds"]
     message = f"FFmpeg {phase}: elapsed {elapsed:.1f}s"
+    if snapshot.get("percent") is not None:
+        message += f"; {snapshot['percent']}%"
     if done is not None:
         message += f"; {done / CHUNK:.2f} MiB"
         if total:
