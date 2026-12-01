@@ -8,15 +8,109 @@ locks until publication and cleanup. Assisted repair is not implemented.
 from contextlib import contextmanager, ExitStack
 from dataclasses import dataclass
 import hashlib
+import hmac
 import logging
 import os
 from pathlib import Path
 import stat
 import struct
 import tempfile
+import time
 
-from archive_extract import ArchiveError, _check, _report
+from archive_extract import ArchiveError, ArchiveCancelled, _check, _report
 from dependency_download import CacheBusy, _check_path, _locked, consume_verified
+
+
+class InstallProgress:
+    """One operation's optional callback and threading.Event-like cancel flag.
+
+    Callback receives a fresh dict, on the installer thread. Byte counts
+    refer to the current phase, not cumulative installation bytes.
+    Unknown totals are None. The caller owns operation/instance IDs.
+    Callback failures are isolated from the installation.
+    """
+    def __init__(self, callback=None, cancel_event=None):
+        self.callback = callback
+        self.cancel_event = cancel_event
+        self.started = time.monotonic()
+        self.last_report = None
+        self.phase_started = self.started
+        self.phase = None
+
+    def check(self):
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            raise ArchiveCancelled("Dependency installation cancelled")
+
+    def report_percent(self, phase, percent, *, source):
+        """Native phase percentage, not a byte count or throughput."""
+        self.report(phase, force=True, percent=percent, percent_source=source)
+
+    def report(self, phase, done=None, total=None, *, force=False,
+               percent=None, percent_source=None):
+        now = time.monotonic()
+        if phase != self.phase:
+            self.phase = phase
+            self.phase_started = now
+            force = True
+        if not force and self.last_report is not None and now - self.last_report < 1:
+            return
+        self.last_report = now
+        elapsed = max(0, now - self.phase_started)
+        speed = done / elapsed if done is not None and elapsed > 0 else None
+        snapshot = {
+            "phase": phase, "bytes_processed": done, "bytes_total": total,
+            "elapsed_seconds": round(now - self.started, 3),
+            "phase_elapsed_seconds": round(elapsed, 3),
+            "bytes_per_second": speed,
+        }
+        if percent is not None:
+            snapshot["percent"] = percent
+            snapshot["percent_source"] = percent_source
+        if self.callback is not None:
+            try:
+                self.callback(snapshot)
+            except Exception:
+                pass
+
+
+def copy_and_verify(reader, output, expected, *, length=None, deadline=None,
+                    progress=None, phase="copying",
+                    max_archive=512 * 1024 * 1024, chunk=1024 * 1024):
+    """Write exclusively into private staging; hash the exact staged bytes."""
+    if length is not None and not 0 < length <= max_archive:
+        raise ArchiveError("Archive size outside permitted bounds")
+    digest = hashlib.sha256()
+    total = 0
+    _check(progress)
+    _report(progress, phase, 0, length)
+    _check(progress)
+    with output.open("xb") as handle:
+        while True:
+            _check(progress)
+            if deadline is not None and time.monotonic() >= deadline:
+                raise ArchiveError("Archive download time limit exceeded")
+            read = getattr(reader, "read1", reader.read)
+            block = read(chunk)
+            _check(progress)
+            if deadline is not None and time.monotonic() >= deadline:
+                raise ArchiveError("Archive download time limit exceeded")
+            if not block:
+                break
+            total += len(block)
+            if total > max_archive or (length is not None and total > length):
+                raise ArchiveError("Archive size exceeds permitted bounds")
+            digest.update(block)
+            handle.write(block)
+            _report(progress, phase, total, length)
+    _check(progress)
+    _report(progress, phase, total, length, force=True)
+    _report(progress, "verifying")
+    if not total or (length is not None and total != length):
+        raise ArchiveError("Incomplete or empty archive")
+    if not hmac.compare_digest(digest.hexdigest(), expected):
+        raise ArchiveError("Archive SHA-256 mismatch; installation refused")
+    _check(progress)
+    return total
 
 
 def verify_file(path, size, expected, *, progress=None):

@@ -20,7 +20,9 @@ import zipfile
 
 from archive_extract import ArchiveError, ArchiveCancelled, extract_zip, _entry_parts
 from dependency_install import (install_staged, publish_new, check_amd64_pe,
-                                verify_file, install_cached)
+                                verify_file, install_cached,
+                                InstallProgress as _InstallProgress,
+                                copy_and_verify)
 import archive_7z
 from dependency_sources import FFMPEG_SOURCES
 
@@ -36,56 +38,11 @@ ZIP_TYPES = {"application/zip", "application/x-zip-compressed",
              "application/octet-stream", "binary/octet-stream"}
 
 
-class InstallProgress:
-    """One operation's optional callback and threading.Event-like cancel flag.
-
-    Callback receives a fresh dict, on the installer thread. Byte counts
-    refer to the current phase, not cumulative installation bytes.
-    Unknown totals are None. The caller owns operation/instance IDs.
-    Callback failures are isolated from the installation.
-    """
-    def __init__(self, callback=None, cancel_event=None):
-        self.callback = callback
-        self.cancel_event = cancel_event
-        self.started = time.monotonic()
-        self.last_report = None
-        self.phase_started = self.started
-        self.phase = None
-
+class InstallProgress(_InstallProgress):
+    """Backward-compatible FFmpeg progress and diagnostic."""
     def check(self):
         if self.cancel_event is not None and self.cancel_event.is_set():
             raise ArchiveCancelled("FFmpeg installation cancelled")
-
-    def report_percent(self, phase, percent, *, source):
-        """Native phase percentage, not a byte count or throughput."""
-        self.report(phase, force=True, percent=percent, percent_source=source)
-
-    def report(self, phase, done=None, total=None, *, force=False,
-               percent=None, percent_source=None):
-        now = time.monotonic()
-        if phase != self.phase:
-            self.phase = phase
-            self.phase_started = now
-            force = True
-        if not force and self.last_report is not None and now - self.last_report < 1:
-            return
-        self.last_report = now
-        elapsed = max(0, now - self.phase_started)
-        speed = done / elapsed if done is not None and elapsed > 0 else None
-        snapshot = {
-            "phase": phase, "bytes_processed": done, "bytes_total": total,
-            "elapsed_seconds": round(now - self.started, 3),
-            "phase_elapsed_seconds": round(elapsed, 3),
-            "bytes_per_second": speed,
-        }
-        if percent is not None:
-            snapshot["percent"] = percent
-            snapshot["percent_source"] = percent_source
-        if self.callback is not None:
-            try:
-                self.callback(snapshot)
-            except Exception:
-                pass
 
 
 def _check(progress):
@@ -125,41 +82,9 @@ def _https_url(url, allowed_hosts):
 
 def _copy_and_verify(reader, output, expected, *, length=None, deadline=None,
                      progress=None, phase="copying"):
-    """Write exclusively into private staging; hash the exact staged bytes."""
-    if length is not None and not 0 < length <= MAX_ARCHIVE:
-        raise ArchiveError("Archive size outside permitted bounds")
-    digest = hashlib.sha256()
-    total = 0
-    _check(progress)
-    _report(progress, phase, 0, length)
-    _check(progress)
-    with output.open("xb") as handle:
-        while True:
-            _check(progress)
-            if deadline is not None and time.monotonic() >= deadline:
-                raise ArchiveError("Archive download time limit exceeded")
-            read = getattr(reader, "read1", reader.read)
-            block = read(CHUNK)
-            _check(progress)
-            if deadline is not None and time.monotonic() >= deadline:
-                raise ArchiveError("Archive download time limit exceeded")
-            if not block:
-                break
-            total += len(block)
-            if total > MAX_ARCHIVE or (length is not None and total > length):
-                raise ArchiveError("Archive size exceeds permitted bounds")
-            digest.update(block)
-            handle.write(block)
-            _report(progress, phase, total, length)
-    _check(progress)
-    _report(progress, phase, total, length, force=True)
-    _report(progress, "verifying")
-    if not total or (length is not None and total != length):
-        raise ArchiveError("Incomplete or empty archive")
-    if not hmac.compare_digest(digest.hexdigest(), expected):
-        raise ArchiveError("Archive SHA-256 mismatch; installation refused")
-    _check(progress)
-    return total
+    return copy_and_verify(
+        reader, output, expected, length=length, deadline=deadline,
+        progress=progress, phase=phase, max_archive=MAX_ARCHIVE, chunk=CHUNK)
 
 
 def _download_verified(url, output, expected, allowed_hosts, *, progress=None):

@@ -17,6 +17,7 @@ import time
 import zlib
 
 from archive_extract import ArchiveError, entry_parts, _check, _report
+from dependency_process import run_owned_native
 
 ARCHIVE_SIZE = 36671021
 EXPANDED_SIZE = 345175907
@@ -224,98 +225,22 @@ class _NativePercent:
 
 def _run_owned(args, cwd, progress, *, timeout, limit=MAX_LISTING_BYTES,
                numeric_progress=False):
-    """Bound each output stream, check cancellation, own only this child.
-
-    The reviewed SDK executable is a direct native child, not a shell
-    or launcher. No generic descendant-process ownership is claimed.
-    """
-    _check(progress)
-    buffers = [bytearray(), bytearray()]
-    buffer_lock = threading.Lock()
+    """Keep SDK progress interpretation separate from native process I/O."""
     reporter = getattr(progress, "report_percent", None)
     parser = _NativePercent() if numeric_progress and callable(reporter) else None
-    consumed = 0
 
-    def report_stdout():
-        nonlocal consumed
-        if parser is None:
-            return
-        with buffer_lock:
-            data = bytes(buffers[0][consumed:])
-            consumed += len(data)
-        # Deliver callbacks on this owner thread, not the pipe readers.
+    def report_stdout(data):
         for value in parser.feed(data):
             _check(progress)
             reporter("extracting", value, source="native")
 
-    overflow = threading.Event()
-    read_error = threading.Event()
-
-    def drain(stream, buffer):
-        try:
-            while not overflow.is_set():
-                data = stream.read1(65536)
-                if not data:
-                    return
-                if len(buffer) + len(data) > limit:
-                    overflow.set()
-                    return
-                with buffer_lock:
-                    buffer.extend(data)
-        except (OSError, ValueError):
-            read_error.set()
-
-    try:
-        child = subprocess.Popen(
-            args, cwd=str(cwd), stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        readers = [
-            threading.Thread(target=drain, args=(stream, buffer), daemon=True)
-            for stream, buffer in zip((child.stdout, child.stderr), buffers)
-        ]
-        deadline = time.monotonic() + timeout
-        try:
-            for reader in readers:
-                reader.start()
-            while child.poll() is None:
-                _check(progress)
-                if overflow.is_set() or read_error.is_set():
-                    raise ArchiveError("7z subprocess output limit or read failure")
-                if time.monotonic() >= deadline:
-                    raise ArchiveError("7z subprocess timed out")
-                report_stdout()
-                _check(progress)
-                time.sleep(0.05)
-            for reader in readers:
-                reader.join(max(0, deadline - time.monotonic()))
-            _check(progress)
-            if (any(reader.is_alive() for reader in readers)
-                    or overflow.is_set() or read_error.is_set()):
-                raise ArchiveError("7z subprocess output limit or read failure")
-            if child.returncode != 0 or buffers[1]:
-                raise ArchiveError("7z subprocess failed or reported diagnostics")
-            report_stdout()
-            _check(progress)
-            if parser is not None:
-                reporter("extracting", 100, source="process_exit")
-            return bytes(buffers[0])
-        finally:
-            if child.poll() is None:
-                child.kill()
-                child.wait(timeout=10)
-            for reader in readers:
-                if reader.ident is not None:
-                    reader.join(timeout=2)
-            # Pinned native tool has no descendant pipe writers.
-            # Do not block on a buffered stream held by a live reader.
-            for reader, stream in zip(readers, (child.stdout, child.stderr)):
-                if not reader.is_alive():
-                    stream.close()
-    except (OSError, subprocess.SubprocessError) as exc:
-        _check(progress)
-        raise ArchiveError("7z subprocess operation failed") from None
+    result = run_owned_native(
+        args, cwd, progress, timeout=timeout, limit=limit, label="7z",
+        stdout_callback=report_stdout if parser is not None else None)
+    _check(progress)
+    if parser is not None:
+        reporter("extracting", 100, source="process_exit")
+    return result
 
 
 def verify_tree(root, entries, *, progress=None):
