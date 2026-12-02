@@ -9,9 +9,10 @@ from douyin_select import choose_stream
 
 
 def variant(name, resolution, *, flv=True, hls=True, codec="h264"):
-    return VideoVariant(name, name + "-flv" if flv else None,
-                        name + "-hls" if hls else None,
-                        resolution, resolution, codec=codec)
+    return VideoVariant(identifier=name,
+                        flv=name + "-flv" if flv else None,
+                        hls=name + "-hls" if hls else None,
+                        width=resolution, height=resolution, codec=codec)
 
 
 def ok(resolution, codec="h264"):
@@ -40,6 +41,13 @@ class SelectorTests(unittest.TestCase):
         probe = Probe(results)
         result = choose_stream(self.v, requested, policy, probe, **kw)
         return result, probe.calls
+
+    def test_fixture_assigns_transport_fields_by_name(self):
+        v = variant("hd", 720)
+        self.assertEqual(v.flv, "hd-flv")
+        self.assertEqual(v.hls, "hd-hls")
+        self.assertIsNone(variant("hd", 720, flv=False).flv)
+        self.assertIsNone(variant("hd", 720, hls=False).hls)
 
     def test_exact_quality_uses_one_probe(self):
         r, calls = self.select({"hd-flv": ok(720)})
