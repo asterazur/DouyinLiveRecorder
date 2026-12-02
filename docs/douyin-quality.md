@@ -80,3 +80,21 @@ precondition; full runtime validation and retirement of the Lanzou route
 belong to portable FFmpeg integration. HTTP(S) stream URLs only; explicit
 HTTP proxy support, no implicit SOCKS conversion. No raw diagnostics or
 signed URLs returned. No fallback on deliberate cancellation.
+
+## Stage C1: transport-aware selection orchestration
+
+The standalone douyin_select module combines inventory ordering with an
+injected bounded probe. FLV/HLS are inspected separately, FLV preferred
+within a variant unless HEVC is advertised or detected. Unknown dimensions
+are resolved before numerical selection; verified discrepancies replan the
+remaining candidates. A selected URL has its own verified metadata. No
+HEAD, no blind downgrade, no audio-only substitution, no URL rewriting.
+Cancellation propagates. Default search limits: 16 probes, 90 seconds,
+15 seconds per probe (or remaining budget). These are initial conservative
+bounds; a verified policy-compatible alternative may be used if the budget
+expires. They are not a guarantee of probing every possible stream.
+
+This is not yet a production call-site change. Next integrate the runtime
+and existing record/disable/shutdown paths, including proxy/HTTPS and format
+compatibility, event fields, and real recording verification. Preserve
+intentional audio recording behaviour and all non-Douyin paths.
