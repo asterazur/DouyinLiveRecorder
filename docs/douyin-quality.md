@@ -1,0 +1,65 @@
+# Douyin quality selection — Alpha1 work in progress
+
+## Evidence (2026-12-02)
+
+At recorder revision 49d4aa69, two public live rooms (portrait and 4:3 landscape)
+were inspected using the existing web retrieval function and FFprobe 9.1.
+All 13 HLS URLs rejected HEAD with HTTP 405 but opened in FFprobe. All 15 FLV
+URLs returned HEAD 200; two were audio-only. All 26 video candidates were
+probed successfully. The legacy selection replay downgraded OD to FULL_HD1,
+UHD to HD1, HD to SD1, SD to SD2, LD to SD1 in both rooms. In these rooms
+FULL_HD1 was 1080p, so the exact reported OD-to-720p symptom was not reproduced.
+See upstream issue https://github.com/ihmily/DouyinLiveRecorder/issues/1481.
+
+SDK data exposed origin, hd, sd, ld, md and ao; one room also had uhd.
+Observed short-side resolutions: origin 1080, uhd 1080, hd/sd 720, ld 540,
+md 360. Landscape origin lacked advertised dimensions. FULL_HD1 was an
+alias of origin in one room, uhd in the other. These are observations,
+not universal guarantees. No room identifiers, cookies or signed URLs
+are included.
+
+## Agreed scope
+
+Original is a designation, not a fixed resolution; explicitly requesting
+Original prefers it first. Otherwise place it by actual/advertised
+resolution, preferring it at equal resolution. Numerical targets use
+short-side pixels (portrait/landscape), provisionally UHD=1080, HD=720,
+SD=540, LD=360 for Douyin; other platforms are unchanged.
+
+Fallback policy: up_then_down (default), down_then_up, down_only.
+Try nearest same/directional resolution first; both usable transports at
+a tier before moving to another tier. No automatic audio-only video
+substitution; keep intentional audio recording behaviour. Unknown
+dimensions require bounded verification before numerical selection.
+Original without known dimensions can be attempted first if requested;
+if absent/unresolvable there is no numerical original ceiling, and known
+alternatives are ordered highest first. Never infer resolution from labels.
+
+## This commit
+
+Standalone inventory and ordering, with synthetic fixtures reflecting the
+two observed response shapes. No production call site changed. No HEAD
+request performed by this module. The unresolved list is a requirement for
+the future caller to resolve, not an instruction to blindly record unknown
+quality. Actual video recordability is not established by this module.
+SDK group selection uses first usable pull group, else core; map-only
+fallback remains available and does not invent dimensions.
+
+## Remaining integration
+
+Use bounded owned local FFprobe for unknown and selected stream
+verification, with cancellation and transport-aware fallback. Replan on
+observed metadata mismatch before starting recording; never exceed a
+numerical ceiling in down_only mode. Avoid multiple redundant probes;
+actual long-running recording can still fail after a successful probe.
+Keep the legacy non-Douyin paths unchanged. Wire the three policy values
+into recorder config and GUI, default on missing setting. Report verified
+actual quality and reason in one translated recording-started Status
+entry. Validate real recording and GUI integration before publication.
+
+Deferred: separate Highest quality mode, adaptive disk-space-driven
+quality changes, comprehensive cross-platform resolution ranking. During
+portable FFmpeg integration, apply a conservative minimum 50% conversion
+space allowance (additional allowance for re-encoding where required),
+preserve free-space reserve, coordinate competing conversions, preserve
+originals and emit skipped/aborted status. No conversion changes here.
