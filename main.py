@@ -48,7 +48,8 @@ from ffmpeg_install import (
 )
 from runtime_events import emit_runtime_event
 from fast_retry import FastRetryWindow
-from archive_extract import ArchiveCancelled
+from archive_extract import ArchiveCancelled, ArchiveError
+from recorder_js import initialize_node_session, shutdown_node_session
 from douyin_probe import ProbeRuntimeError
 from douyin_recording import (
     DOUYIN_USER_AGENT, RoomProbeCancellation, normalize_policy,
@@ -1857,6 +1858,9 @@ def start_record(url_data: tuple, count_variable: int = -1) -> None:
 
                                 count_time = time.time()
 
+                except ArchiveCancelled:
+                    clear_monitor_info(record_url)
+                    return
                 except Exception as e:
                     logger.error(f"错误信息: {e} 发生错误的行数: {e.__traceback__.tb_lineno}")
                     with max_request_lock:
@@ -1918,6 +1922,9 @@ def start_record(url_data: tuple, count_variable: int = -1) -> None:
                     time.sleep(1)
                 if loop_time:
                     print('\r检测直播间中...', end="")
+        except ArchiveCancelled:
+            clear_monitor_info(record_url)
+            return
         except Exception as e:
             logger.error(f"错误信息: {e} 发生错误的行数: {e.__traceback__.tb_lineno}")
             with max_request_lock:
@@ -2013,6 +2020,21 @@ print(f"版本号: {version}")
 print("GitHub: https://github.com/ihmily/DouyinLiveRecorder")
 print(f'支持平台: {platforms}')
 print('.....................................................')
+if os_type == 'nt':
+    try:
+        node_selection = initialize_node_session(
+            script_path, stop_event=_shutdown_requested)
+    except ArchiveCancelled:
+        sys.exit(0)
+    except ArchiveError as error:
+        logger.error(f"Local Node startup failed: {error}")
+        sys.exit(1)
+    if node_selection.runtime is None:
+        logger.error(f"Local Node runtime {node_selection.local_status}; "
+                     "a compatible node/node.exe is required.")
+        sys.exit(1)
+    logger.info(f"Local Node runtime validated: {node_selection.runtime.version}")
+
 if not check_ffmpeg_existence():
     logger.error("缺少ffmpeg无法进行录制，程序退出")
     sys.exit(1)
@@ -2499,6 +2521,10 @@ emit_runtime_event(
     runtime_pid=os.getpid(),
     reason=_shutdown_reason
 )
+
+# Do not report completion while this session has active Node calls.
+while not shutdown_node_session(timeout=15):
+    logger.info("Graceful shutdown still waiting for local Node execution.")
 
 last_progress_report = time.monotonic()
 while True:

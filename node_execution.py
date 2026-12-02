@@ -20,7 +20,7 @@ MAX_OUTPUT = 4 * 1024 * 1024
 
 
 class NodeExecutor:
-    def __init__(self, runtime, *, timeout=DEFAULT_TIMEOUT):
+    def __init__(self, runtime, *, timeout=DEFAULT_TIMEOUT, stop_event=None):
         if not isinstance(runtime, NodeRuntime):
             raise ArchiveError("Validated local Node runtime required")
         path = runtime.executable
@@ -32,6 +32,7 @@ class NodeExecutor:
         self.runtime = runtime
         self.timeout = timeout
         self._stop = threading.Event()
+        self._external_stop = stop_event
         self._idle = threading.Condition()
         self._active = 0
 
@@ -41,7 +42,8 @@ class NodeExecutor:
             return self._active
 
     def check(self):
-        if self._stop.is_set():
+        if self._stop.is_set() or (self._external_stop is not None
+                                   and self._external_stop.is_set()):
             raise ArchiveCancelled("Node session stopping")
 
     def shutdown(self, timeout=15):

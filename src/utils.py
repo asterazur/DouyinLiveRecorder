@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 from collections import OrderedDict
 import execjs
+from archive_extract import ArchiveCancelled
 from .logger import logger
 import configparser
 
@@ -40,6 +41,8 @@ def trace_error_decorator(func: callable) -> callable:
     def wrapper(*args: list, **kwargs: dict) -> Any:
         try:
             return func(*args, **kwargs)
+        except ArchiveCancelled:
+            raise
         except execjs.ProgramError:
             logger.warning('Failed to execute JS code. Please check if the Node.js environment')
         except Exception as e:

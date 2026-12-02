@@ -11,7 +11,6 @@ Function: Get live stream data.
 
 import hashlib
 import random
-import subprocess
 import time
 import uuid
 from operator import itemgetter
@@ -22,7 +21,7 @@ import httpx
 import ssl
 import re
 import json
-import execjs
+from recorder_js import compile_js, run_js_script
 import urllib.request
 from . import JS_SCRIPT_PATH, utils
 from .utils import trace_error_decorator, generate_random_string
@@ -557,7 +556,7 @@ async def get_token_js(rid: str, did: str, proxy_addr: OptionalStr = None) -> Li
     html_str = await async_req(url=url, proxy_addr=proxy_addr)
     result = re.search(r'(vdwdae325w_64we[\s\S]*function ub98484234[\s\S]*?)function', html_str).group(1)
     func_ub9 = re.sub(r'eval.*?;}', 'strc;}', result)
-    js = execjs.compile(func_ub9)
+    js = compile_js(func_ub9)
     res = js.call('ub98484234')
 
     t10 = str(int(time.time()))
@@ -568,7 +567,7 @@ async def get_token_js(rid: str, did: str, proxy_addr: OptionalStr = None) -> Li
     func_sign = func_sign.replace('(function (', 'function sign(')
     func_sign = func_sign.replace('CryptoJS.MD5(cb).toString()', '"' + rb + '"')
 
-    js = execjs.compile(func_sign)
+    js = compile_js(func_sign)
     params = js.call('sign', rid, did, t10)
     params_list = re.findall('=(.*?)(?=&|$)', params)
     return params_list
@@ -2252,7 +2251,7 @@ async def get_liveme_stream_url(url: str, proxy_addr: OptionalStr = None, cookie
             url = match_url.group(1)
 
     room_id = url.split("/index.html")[0].rsplit('/', maxsplit=1)[-1]
-    sign_data = execjs.compile(open(f'{JS_SCRIPT_PATH}/liveme.js').read()).call('sign', room_id,
+    sign_data = compile_js(open(f'{JS_SCRIPT_PATH}/liveme.js').read()).call('sign', room_id,
                                                                                 f'{JS_SCRIPT_PATH}/crypto-js.min.js')
     lm_s_sign = sign_data.pop("lm_s_sign")
     tongdun_black_box = sign_data.pop("tongdun_black_box")
@@ -2775,7 +2774,7 @@ async def get_haixiu_stream_url(url: str, proxy_addr: OptionalStr = None, cookie
         "c": "10138100100000",
         "_st1": int(time.time() * 1000)
     }
-    ajax_data = execjs.compile(open(f'{JS_SCRIPT_PATH}/haixiu.js').read()).call('sign', params,
+    ajax_data = compile_js(open(f'{JS_SCRIPT_PATH}/haixiu.js').read()).call('sign', params,
                                                                                 f'{JS_SCRIPT_PATH}/crypto-js.min.js')
 
     params["accessToken"] = urllib.parse.unquote(urllib.parse.unquote(access_token))
@@ -3096,7 +3095,7 @@ async def get_taobao_stream_url(url: str, proxy_addr: OptionalStr = None, cookie
         _m_h5_tk = re.findall('_m_h5_tk=(.*?);', headers['Cookie'])[0]
         t13 = int(time.time() * 1000)
         pre_sign_str = f'{_m_h5_tk.split("_")[0]}&{t13}&{app_key}&' + params['data']
-        sign = execjs.compile(open(f'{JS_SCRIPT_PATH}/taobao-sign.js').read()).call('sign', pre_sign_str)
+        sign = compile_js(open(f'{JS_SCRIPT_PATH}/taobao-sign.js').read()).call('sign', pre_sign_str)
         params |= {'sign': sign, 't': t13}
         api = f'https://h5api.m.taobao.com/h5/mtop.mediaplatform.live.livedetail/4.0/?{urllib.parse.urlencode(params)}'
         jsonp_str, new_cookie = await async_req(url=api, proxy_addr=proxy_addr, headers=headers, timeout=20,
@@ -3278,19 +3277,7 @@ async def get_migu_stream_url(url: str, proxy_addr: OptionalStr = None, cookies:
         result['title'] = live_title
         source_url = json_data['body']['urlInfo']['url']
 
-        async def _get_dd_calcu(url):
-            try:
-                result = subprocess.run(
-                    ["node", f"{JS_SCRIPT_PATH}/migu.js", url],
-                    capture_output=True,
-                    text=True,
-                    check=True
-                )
-                return result.stdout.strip()
-            except execjs.ProgramError:
-                raise execjs.ProgramError('Failed to execute JS code. Please check if the Node.js environment')
-
-        ddCalcu = await _get_dd_calcu(source_url)
+        ddCalcu = await run_js_script(JS_SCRIPT_PATH / 'migu.js', source_url)
         real_source_url = f'{source_url}&ddCalcu={ddCalcu}&sv=10010'
         if '.m3u8' in real_source_url:
             m3u8_url = await async_req(
