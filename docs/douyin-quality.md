@@ -63,3 +63,20 @@ portable FFmpeg integration, apply a conservative minimum 50% conversion
 space allowance (additional allowance for re-encoding where required),
 preserve free-space reserve, coordinate competing conversions, preserve
 originals and emit skipped/aborted status. No conversion changes here.
+
+## Stage B: bounded stream inspection
+
+The standalone douyin_probe module uses the existing owned native process
+runner with an explicit previously validated FFprobe path, a 15-second
+default wall timeout, bounded output, cancellation and safe metadata.
+Each result describes one transport candidate; metadata of one transport
+must not be treated as proof for another. Audio-only, missing dimensions,
+ambiguous video and failed probes are distinguished. The average frame rate
+is reported only if available, not inferred from r_frame_rate.
+
+This commit adds offline mocked invocation/parser tests, not production
+integration or live-stream tests. An approved runtime remains a caller
+precondition; full runtime validation and retirement of the Lanzou route
+belong to portable FFmpeg integration. HTTP(S) stream URLs only; explicit
+HTTP proxy support, no implicit SOCKS conversion. No raw diagnostics or
+signed URLs returned. No fallback on deliberate cancellation.
