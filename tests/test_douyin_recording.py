@@ -120,6 +120,22 @@ class WiringTests(unittest.TestCase):
         self.assertNotIn("select_source_url(", ast.unparse(body))
         self.assertIn("select_source_url(", ast.unparse(ast.Module(body=selected.orelse, type_ignores=[])))
 
+    def test_shared_recording_command_omits_obsolete_input_queue_option(self):
+        commands = [
+            n.value for n in ast.walk(self.worker)
+            if isinstance(n, ast.Assign) and isinstance(n.value, ast.List)
+            and any(isinstance(target, ast.Name) and target.id == "ffmpeg_command"
+                    for target in n.targets)
+        ]
+        self.assertEqual(len(commands), 1)
+        elements = commands[0].elts
+        self.assertIsInstance(elements[0], ast.Name)
+        self.assertEqual(elements[0].id, "bundled_ffmpeg_executable")
+        literals = [n.value for n in elements if isinstance(n, ast.Constant)]
+        self.assertNotIn("-thread_queue_size", literals)
+        self.assertIn("-i", literals)
+        self.assertIn("-max_muxing_queue_size", literals)
+
     def test_quality_metadata_forwarded_to_all_ffmpeg_formats(self):
         calls = [n for n in ast.walk(self.worker) if isinstance(n, ast.Call)
                  and isinstance(n.func, ast.Name) and n.func.id == "check_subprocess"]

@@ -132,3 +132,31 @@ to these fields. GUI status rendering remains pending.
 The new adapter/wiring tests are offline; actual runtime invocation,
 frozen packaging, live capture, startup validation, and UI tests remain
 required. Do not publish this intermediate revision as Alpha1.
+
+## Stage C3: isolated Windows live smoke, 2026-12-02
+
+Actual production web retrieval (extracted function), quality adapter and
+owned FFprobe preflight succeeded on Windows with the pinned Gyan FFmpeg
+9.1 distribution. Initial recording attempts failed immediately with
+invalid argument (-22); the input-side -thread_queue_size option was
+removed upstream in FFmpeg commit 8d8c3fd8 (2026-09-21). Removing only
+that option from the shared recording command in the isolated harness
+resolved the failure. Production now omits it; the separate output
+-max_muxing_queue_size remains unchanged.
+
+Two 12-second stream-copy TS captures passed with this correction.
+Original and UHD (1080 short-side target) both selected origin via FLV
+in one probe each (0.266 s and 0.188 s). Verified input and output:
+1088x1920, H.264, 22 fps; each output contained one audio stream and
+264 video packets. Durations 12.034444 and 12.044444 seconds, sizes
+5177520 and 5175640 bytes, both FFmpeg exit codes zero and no stderr.
+UHD was reported as higher_quality under the default up_then_down
+policy: exact short-side target comparison is intentional for now.
+Total isolated smoke elapsed 26.047 s, exit zero; clean checkout.
+Earlier pre-cancelled selection also passed.
+
+This verifies actual adapter/native preflight and short TS capture with
+the corrected argument list, not the full main lifecycle, event emission,
+active cancellation, sustained recording, other formats/platforms or
+frozen packaging. Full startup/runtime integration and release gates
+remain outstanding. No private room URLs, paths or signatures recorded here.
