@@ -65,7 +65,8 @@ async def get_play_url_list(m3u8: str, proxy: OptionalStr = None, header: Option
     return play_url_list
 
 
-async def get_douyin_web_stream_data(url: str, proxy_addr: OptionalStr = None, cookies: OptionalStr = None):
+async def get_douyin_web_stream_data(url: str, proxy_addr: OptionalStr = None, cookies: OptionalStr = None,
+                                     *, raw_streams: bool = False):
     headers = {
         'cookie': 'ttwid=1%7C2iDIYVmjzMcpZ20fcaFde0VghXAA3NaNXE_SLR68IyE%7C1761045455'
                   '%7Cab35197d5cfb21df6cbb2fa7ef1c9262206b062c315b9d04da746d0b37dfbc7d',
@@ -107,6 +108,9 @@ async def get_douyin_web_stream_data(url: str, proxy_addr: OptionalStr = None, c
         except Exception as e:
             raise Exception(f"Douyin web data fetch error, because {e}.")
 
+        if raw_streams:
+            return room_data
+
         if room_data['status'] == 2:
             if 'stream_url' not in room_data:
                 raise RuntimeError(
@@ -142,7 +146,8 @@ async def get_douyin_web_stream_data(url: str, proxy_addr: OptionalStr = None, c
 
 
 @trace_error_decorator
-async def get_douyin_app_stream_data(url: str, proxy_addr: OptionalStr = None, cookies: OptionalStr = None) -> dict:
+async def get_douyin_app_stream_data(url: str, proxy_addr: OptionalStr = None, cookies: OptionalStr = None,
+                                     *, raw_streams: bool = False) -> dict:
     headers = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) '
                       'Chrome/141.0.0.0 Safari/537.36 Edg/141.0.0.0',
@@ -182,7 +187,7 @@ async def get_douyin_app_stream_data(url: str, proxy_addr: OptionalStr = None, c
     try:
         web_rid = url.split('?')[0].split('live.douyin.com/')
         if len(web_rid) > 1:
-            return await get_douyin_web_stream_data(url, proxy_addr, cookies)
+            return await get_douyin_web_stream_data(url, proxy_addr, cookies, raw_streams=raw_streams)
         else:
             try:
                 data = await get_sec_user_id(url, proxy_addr=proxy_addr)
@@ -190,7 +195,14 @@ async def get_douyin_app_stream_data(url: str, proxy_addr: OptionalStr = None, c
                 room_data = await get_app_data(_room_id, _sec_uid)
             except UnsupportedUrlError:
                 unique_id = await get_unique_id(url, proxy_addr=proxy_addr)
+                if raw_streams:
+                    return await get_douyin_stream_data(
+                        f'https://live.douyin.com/{unique_id}', proxy_addr, cookies, raw_streams=True
+                    )
                 return await get_douyin_stream_data(f'https://live.douyin.com/{unique_id}')
+
+        if raw_streams:
+            return room_data
 
         if room_data['status'] == 2:
             if 'stream_url' not in room_data:
@@ -227,7 +239,8 @@ async def get_douyin_app_stream_data(url: str, proxy_addr: OptionalStr = None, c
 
 
 @trace_error_decorator
-async def get_douyin_stream_data(url: str, proxy_addr: OptionalStr = None, cookies: OptionalStr = None) -> dict:
+async def get_douyin_stream_data(url: str, proxy_addr: OptionalStr = None, cookies: OptionalStr = None,
+                                 *, raw_streams: bool = False) -> dict:
     headers = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:109.0) Gecko/20100101 Firefox/115.0',
         'Accept-Language': 'zh-CN,zh;q=0.8,zh-TW;q=0.7,zh-HK;q=0.5,en-US;q=0.3,en;q=0.2',
@@ -267,6 +280,21 @@ async def get_douyin_stream_data(url: str, proxy_addr: OptionalStr = None, cooki
             if match_json_str3:
                 origin_url_list = json.loads(match_json_str3.group(1) + '}')
 
+        if raw_streams:
+            # Keep the selected HTML orientation's SDK data intact. When
+            # only the original is extracted, allow core/map supplementation.
+            if match_json_str2 and isinstance(json_data2.get('data'), dict):
+                json_data['stream_url']['pull_datas'] = {
+                    'html': {'stream_data': json_data2}
+                }
+            elif origin_url_list:
+                json_data['stream_url']['live_core_sdk_data'] = {
+                    'pull_data': {'stream_data': {
+                        'data': {'origin': {'main': origin_url_list}}
+                    }}
+                }
+            return json_data
+
         if origin_url_list:
             origin_hls_codec = origin_url_list['sdk_params'].get('VCodec') or ''
             origin_m3u8 = {'ORIGIN': origin_url_list["hls"] + '&codec=' + origin_hls_codec}
@@ -279,7 +307,9 @@ async def get_douyin_stream_data(url: str, proxy_addr: OptionalStr = None, cooki
 
     except Exception as e:
         print(f"First data retrieval failed: {url} Preparing to switch parsing methods due to {e}")
-        return await get_douyin_app_stream_data(url=url, proxy_addr=proxy_addr, cookies=cookies)
+        return await get_douyin_app_stream_data(
+            url=url, proxy_addr=proxy_addr, cookies=cookies, raw_streams=raw_streams
+        )
 
 
 @trace_error_decorator

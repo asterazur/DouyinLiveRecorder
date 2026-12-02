@@ -123,13 +123,13 @@ def _explicit_executable(executable):
     return path
 
 
-def _http_url(url):
+def _http_url(url, *, allow_credentials=False):
     if not isinstance(url, str):
         return False
     try:
         parsed = urlsplit(url)
         return bool(parsed.scheme in ("http", "https") and parsed.hostname
-                    and not parsed.username and not parsed.password
+                    and (allow_credentials or (not parsed.username and not parsed.password))
                     and not any(ord(c) < 32 or ord(c) == 127 for c in url))
     except ValueError:
         return False
@@ -153,7 +153,7 @@ def inspect_stream(executable, url, *, cancel_event=None, timeout=15.0,
         raise ValueError("Probe timeout must be between 1 and 30 seconds")
     args = [
         str(exe), "-hide_banner", "-v", "error",
-        "-protocol_whitelist", "http,https,tcp,tls,crypto",
+        "-protocol_whitelist", "http,https,tcp,tls,crypto,httpproxy",
         "-rw_timeout", str(int(min(timeout, 5) * 1000000)),
         "-analyzeduration", "5000000", "-probesize", "5000000",
     ]
@@ -162,7 +162,7 @@ def inspect_stream(executable, url, *, cancel_event=None, timeout=15.0,
             raise ValueError("Invalid probe user agent")
         args.extend(["-user_agent", user_agent])
     if http_proxy is not None:
-        if not _http_url(http_proxy):
+        if not _http_url(http_proxy, allow_credentials=True):
             raise ValueError("Invalid HTTP probe proxy")
         args.extend(["-http_proxy", http_proxy])
     args.extend([

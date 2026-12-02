@@ -48,6 +48,13 @@ from ffmpeg_install import (
 )
 from runtime_events import emit_runtime_event
 from fast_retry import FastRetryWindow
+from archive_extract import ArchiveCancelled
+from douyin_probe import ProbeRuntimeError
+from douyin_recording import (
+    DOUYIN_USER_AGENT, RoomProbeCancellation, normalize_policy,
+    normalize_http_proxy, room_status, select_room_stream, selection_event_fields,
+    use_verified_douyin,
+)
 
 version = "v4.0.7"
 platforms = ("\n国内站点：抖音|快手|虎牙|斗鱼|YY|B站|小红书|bigo|blued|网易CC|千度热播|猫耳FM|Look|TwitCasting|百度|微博|"
@@ -94,6 +101,7 @@ bundled_ffmpeg_executable = (
     os.path.join(ffmpeg_path, 'ffmpeg.exe')
     if os_type == 'nt' else 'ffmpeg'
 )
+bundled_ffprobe_executable = os.path.join(ffmpeg_path, 'ffprobe.exe')
 clear_command = "cls" if os_type == 'nt' else "clear"
 color_obj = utils.Color()
 
@@ -510,7 +518,8 @@ def direct_download_stream(source_url: str, save_path: str, record_name: str, li
 
 
 def check_subprocess(record_name: str, record_url: str, ffmpeg_command: list, save_type: str,
-                     script_command: str | None = None, on_natural_recording_end=None) -> bool:
+                     script_command: str | None = None, on_natural_recording_end=None,
+                     quality_details=None) -> bool:
     save_file_path = ffmpeg_command[-1]
     process = subprocess.Popen(
         ffmpeg_command, stdin=subprocess.PIPE, stderr=subprocess.STDOUT, startupinfo=get_startup_info(os_type)
@@ -522,7 +531,8 @@ def check_subprocess(record_name: str, record_url: str, ffmpeg_command: list, sa
         backend="ffmpeg",
         backend_pid=process.pid,
         output_path=save_file_path,
-        format=save_type
+        format=save_type,
+        **(quality_details or {})
     )
 
     subs_file_path = save_file_path.rsplit('.', maxsplit=1)[0]
@@ -729,21 +739,33 @@ def start_record(url_data: tuple, count_variable: int = -1) -> None:
                         fast_retry_cooldown_seconds
                     )
                     port_info = []
+                    verified_douyin = False
+                    quality_details = None
+                    selected_douyin_codec = None
                     if record_url.find("douyin.com/") > -1:
                         platform = '抖音直播'
+                        douyin_save_type = video_save_type
+                        verified_douyin = use_verified_douyin(os_type, douyin_save_type)
                         with semaphore:
                             if 'v.douyin.com' not in record_url and '/user/' not in record_url:
                                 json_data = asyncio.run(spider.get_douyin_web_stream_data(
                                     url=record_url,
                                     proxy_addr=proxy_address,
-                                    cookies=dy_cookie))
+                                    cookies=dy_cookie,
+                                    raw_streams=verified_douyin))
                             else:
                                 json_data = asyncio.run(spider.get_douyin_app_stream_data(
                                     url=record_url,
                                     proxy_addr=proxy_address,
-                                    cookies=dy_cookie))
-                            port_info = asyncio.run(
-                                stream.get_douyin_stream_url(json_data, record_quality, proxy_address))
+                                    cookies=dy_cookie,
+                                    raw_streams=verified_douyin))
+                            if verified_douyin:
+                                # Keep live status independent of stream recordability.
+                                # Probe only after the push-only and disable checks.
+                                port_info = room_status(json_data)
+                            else:
+                                port_info = asyncio.run(
+                                    stream.get_douyin_stream_url(json_data, record_quality, proxy_address))
 
                     elif record_url.find("https://www.tiktok.com/") > -1:
                         platform = 'TikTok直播'
@@ -1274,7 +1296,47 @@ def start_record(url_data: tuple, count_variable: int = -1) -> None:
                                 time.sleep(push_check_seconds)
                                 continue
 
-                            real_url = select_source_url(record_url, port_info)
+                            if verified_douyin:
+                                cancellation = RoomProbeCancellation(
+                                    lambda: _shutdown_requested.is_set() or exit_recording
+                                    or record_url in url_comments
+                                )
+                                real_url = None
+                                try:
+                                    effective_proxy = normalize_http_proxy(proxy_address)
+                                    with semaphore:
+                                        outcome = select_room_stream(
+                                            json_data, bundled_ffprobe_executable,
+                                            record_quality or "OD", douyin_fallback_policy,
+                                            cancel_event=cancellation,
+                                            http_proxy=effective_proxy,
+                                            force_https=enable_https_recording,
+                                        )
+                                    if cancellation.is_set():
+                                        raise ArchiveCancelled("Douyin stream selection cancelled")
+                                    if outcome.choice is not None:
+                                        real_url = outcome.choice.url
+                                        selected_douyin_codec = outcome.choice.video.codec
+                                        quality_details = selection_event_fields(
+                                            record_quality or "OD", outcome.choice
+                                        )
+                                        # The probe and recording must use the same proxy.
+                                        proxy_address = effective_proxy
+                                    else:
+                                        logger.warning(
+                                            f"Douyin stream selection: {outcome.status}; "
+                                            f"attempts={outcome.attempts}. Monitoring continues."
+                                        )
+                                except ArchiveCancelled:
+                                    clear_record_info(record_name, record_url)
+                                    return
+                                except (ProbeRuntimeError, ValueError):
+                                    logger.error(
+                                        "Douyin stream inspection requires a usable local "
+                                        "FFprobe and supported HTTP proxy configuration."
+                                    )
+                            else:
+                                real_url = select_source_url(record_url, port_info)
                             full_path = f'{default_path}/{platform}'
                             if real_url:
                                 now = datetime.datetime.today().strftime("%Y-%m-%d_%H-%M-%S")
@@ -1307,16 +1369,14 @@ def start_record(url_data: tuple, count_variable: int = -1) -> None:
                                     logger.error(f"错误信息: {e} 发生错误的行数: {e.__traceback__.tb_lineno}")
 
                                 if platform != '自定义录制直播':
-                                    if enable_https_recording and real_url.startswith("http://"):
+                                    if not verified_douyin and enable_https_recording and real_url.startswith("http://"):
                                         real_url = real_url.replace("http://", "https://")
 
                                     http_record_list = ['shopee', "migu"]
                                     if platform in http_record_list:
                                         real_url = real_url.replace("https://", "http://")
 
-                                user_agent = ("Mozilla/5.0 (Linux; Android 11; SAMSUNG SM-G973U) AppleWebKit/537.36 ("
-                                              "KHTML, like Gecko) SamsungBrowser/14.2 Chrome/87.0.4280.141 Mobile "
-                                              "Safari/537.36")
+                                user_agent = DOUYIN_USER_AGENT
 
                                 rw_timeout = "15000000"
                                 analyzeduration = "20000000"
@@ -1363,6 +1423,10 @@ def start_record(url_data: tuple, count_variable: int = -1) -> None:
                                     ffmpeg_command.insert(1, "-http_proxy")
                                     ffmpeg_command.insert(2, proxy_address)
 
+                                if verified_douyin and cancellation.is_set():
+                                    clear_record_info(record_name, record_url)
+                                    return
+
                                 recording.add(record_name)
                                 start_record_time = datetime.datetime.now()
                                 recording_time_list[record_name] = [start_record_time, record_quality_zh]
@@ -1387,9 +1451,14 @@ def start_record(url_data: tuple, count_variable: int = -1) -> None:
                                 if platform in only_audio_platform_list:
                                     only_audio_record = True
 
-                                record_save_type = video_save_type
+                                record_save_type = douyin_save_type if verified_douyin else video_save_type
 
-                                if is_flv_preferred_platform(record_url) and port_info.get('flv_url'):
+                                if verified_douyin:
+                                    # Preserve the existing HEVC-to-TS compatibility policy,
+                                    # using observed codec rather than a URL query parameter.
+                                    if selected_douyin_codec in ("hevc", "h265", "h.265"):
+                                        record_save_type = "TS"
+                                elif is_flv_preferred_platform(record_url) and port_info.get('flv_url'):
                                     codec = utils.get_query_params(port_info['flv_url'], "codec")
                                     if codec and codec[0] == 'h265':
                                         logger.warning("FLV is not supported for h265 codec, use TS format instead")
@@ -1455,7 +1524,8 @@ def start_record(url_data: tuple, count_variable: int = -1) -> None:
                                             ffmpeg_command,
                                             record_save_type,
                                             custom_script,
-                                            on_natural_recording_end=on_natural_recording_end
+                                            on_natural_recording_end=on_natural_recording_end,
+                                            quality_details=quality_details
                                         )
                                         record_finished = not comment_end
                                         if comment_end:
@@ -1550,7 +1620,8 @@ def start_record(url_data: tuple, count_variable: int = -1) -> None:
                                             ffmpeg_command,
                                             record_save_type,
                                             custom_script,
-                                            on_natural_recording_end=on_natural_recording_end
+                                            on_natural_recording_end=on_natural_recording_end,
+                                            quality_details=quality_details
                                         )
                                         record_finished = not comment_end
                                         if comment_end:
@@ -1627,7 +1698,8 @@ def start_record(url_data: tuple, count_variable: int = -1) -> None:
                                             ffmpeg_command,
                                             record_save_type,
                                             custom_script,
-                                            on_natural_recording_end=on_natural_recording_end
+                                            on_natural_recording_end=on_natural_recording_end,
+                                            quality_details=quality_details
                                         )
                                         record_finished = not comment_end
                                         if comment_end:
@@ -1676,7 +1748,8 @@ def start_record(url_data: tuple, count_variable: int = -1) -> None:
                                             ffmpeg_command,
                                             record_save_type,
                                             custom_script,
-                                            on_natural_recording_end=on_natural_recording_end
+                                            on_natural_recording_end=on_natural_recording_end,
+                                            quality_details=quality_details
                                         )
                                         record_finished = not comment_end
                                         if comment_end:
@@ -1714,7 +1787,8 @@ def start_record(url_data: tuple, count_variable: int = -1) -> None:
                                                 ffmpeg_command,
                                                 record_save_type,
                                                 custom_script,
-                                                on_natural_recording_end=on_natural_recording_end
+                                                on_natural_recording_end=on_natural_recording_end,
+                                                quality_details=quality_details
                                             )
                                             record_finished = not comment_end
                                             if comment_end:
@@ -1761,7 +1835,8 @@ def start_record(url_data: tuple, count_variable: int = -1) -> None:
                                                 ffmpeg_command,
                                                 record_save_type,
                                                 custom_script,
-                                                on_natural_recording_end=on_natural_recording_end
+                                                on_natural_recording_end=on_natural_recording_end,
+                                                quality_details=quality_details
                                             )
                                             record_finished = not comment_end
                                             if comment_end:
@@ -2052,6 +2127,9 @@ while not _shutdown_requested.is_set():
     clean_emoji = options.get(read_config_value(config, '录制设置', '是否去除名称中的表情符号', "是"), True)
     video_save_type = read_config_value(config, '录制设置', '视频保存格式ts|mkv|flv|mp4|mp3音频|m4a音频', "ts")
     video_record_quality = read_config_value(config, '录制设置', '原画|超清|高清|标清|流畅', "原画")
+    douyin_fallback_policy = normalize_policy(read_config_value(
+        config, '录制设置', '抖音画质回退策略', "up_then_down"
+    ))
     use_proxy = options.get(read_config_value(config, '录制设置', '是否使用代理ip(是/否)', "是"), False)
     proxy_addr_bak = read_config_value(config, '录制设置', '代理地址', "")
     proxy_addr = None if not use_proxy else proxy_addr_bak

@@ -94,6 +94,18 @@ class InvocationTests(unittest.TestCase):
         self.assertTrue(run.call_args.kwargs["allow_stderr"])
 
     @patch("douyin_probe.run_owned_native")
+    def test_authenticated_http_proxy_is_allowed(self, run):
+        run.return_value = payload(video())
+        proxy = "http://user:password@example.invalid:8080"
+        result = inspect_stream(self.exe, URL, http_proxy=proxy)
+        self.assertTrue(result.ok)
+        self.assertIn(proxy, run.call_args.args[0])
+        self.assertNotIn("password", repr(result))
+        self.assertIn("httpproxy", run.call_args.args[0][
+            run.call_args.args[0].index("-protocol_whitelist") + 1
+        ].split(","))
+
+    @patch("douyin_probe.run_owned_native")
     def test_missing_or_relative_executable_never_runs(self, run):
         for path in ("ffprobe.exe", self.exe.parent / "missing" / "ffprobe.exe",
                      self.exe.parent / "ffmpeg.exe"):

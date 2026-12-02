@@ -105,7 +105,7 @@ class RecorderWiringTests(unittest.TestCase):
         self.assertEqual(len(calls), 6)
         for call in calls:
             self.assertEqual(
-                [k.arg for k in call.keywords], ["on_natural_recording_end"]
+                [k.arg for k in call.keywords], ["on_natural_recording_end", "quality_details"]
             )
 
     def test_direct_flv_receives_completion_hook(self):

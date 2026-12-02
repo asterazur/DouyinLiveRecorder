@@ -98,3 +98,37 @@ This is not yet a production call-site change. Next integrate the runtime
 and existing record/disable/shutdown paths, including proxy/HTTPS and format
 compatibility, event fields, and real recording verification. Preserve
 intentional audio recording behaviour and all non-Douyin paths.
+
+## Stage C2: Windows recorder wiring
+
+The Windows Douyin video path now requests raw room data and retains live
+status independently of candidate selection. Selection occurs only after
+the push-only/disabled-room checks. The local FFprobe path is explicit;
+missing/unsuitable probe runtime produces no recording candidate and
+normal monitoring continues. The production startup installer and full
+mandatory-runtime validation still need replacement in the dependency
+integration stage. Intentional audio output and non-Windows/other platform
+selection paths retain their legacy behavior.
+
+Configuration key [录制设置] 抖音画质回退策略 accepts up_then_down (default),
+down_then_up and down_only. An invalid or missing value defaults to
+up_then_down. GUI editing and localized labels remain pending.
+Probe and recorder share the existing recording user agent and normalized
+HTTP proxy. Forced HTTPS, if enabled, is applied before probing rather
+than rewriting the verified URL afterward. No HEAD check in this Windows
+video path. Existing HEVC-to-TS policy is retained based on observed codec.
+Cancellation observes shutdown, disk-space stop and room disable.
+
+The existing recording_started event receives optional quality_requested,
+quality_actual_resolution, quality_actual_width, quality_actual_height,
+quality_actual_fps, quality_actual_codec, quality_actual_bitrate,
+quality_transport, quality_fallback_reason and quality_verification fields.
+The verification marker ffprobe_preflight denotes inspection of the selected
+input before FFmpeg starts, not validation of recorded output. Unknown
+values remain null. These additive fields do not change the existing
+recording_started event timing. No stream URLs or proxy credentials added
+to these fields. GUI status rendering remains pending.
+
+The new adapter/wiring tests are offline; actual runtime invocation,
+frozen packaging, live capture, startup validation, and UI tests remain
+required. Do not publish this intermediate revision as Alpha1.
