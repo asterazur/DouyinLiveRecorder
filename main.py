@@ -43,9 +43,10 @@ from src import utils
 from msg_push import (
     dingtalk, xizhi, tg_bot, send_email, bark, ntfy, pushplus
 )
-from ffmpeg_install import (
-    check_ffmpeg, ffmpeg_path
-)
+from ffmpeg_runtime import select_ffmpeg
+from dependency_install import InstallProgress
+if os.name != 'nt':
+    from ffmpeg_install import check_ffmpeg
 from runtime_events import emit_runtime_event
 from fast_retry import FastRetryWindow
 from archive_extract import ArchiveCancelled, ArchiveError
@@ -97,12 +98,9 @@ default_path = f'{script_path}/downloads'
 os.makedirs(default_path, exist_ok=True)
 file_update_lock = threading.Lock()
 os_type = os.name
-# On Windows, invoke only the FFmpeg bundled with this installation.
-bundled_ffmpeg_executable = (
-    os.path.join(ffmpeg_path, 'ffmpeg.exe')
-    if os_type == 'nt' else 'ffmpeg'
-)
-bundled_ffprobe_executable = os.path.join(ffmpeg_path, 'ffprobe.exe')
+# Windows paths are assigned only after the local pair passes validation.
+bundled_ffmpeg_executable = None if os_type == 'nt' else 'ffmpeg'
+bundled_ffprobe_executable = None
 clear_command = "cls" if os_type == 'nt' else "clear"
 color_obj = utils.Color()
 
@@ -1979,16 +1977,18 @@ def backup_file_start() -> None:
 
 
 def check_ffmpeg_existence() -> bool:
-    # The first launch may need to download FFmpeg into the DLR folder.
-    # Let Hmily's installer run, but never accept a system-wide executable.
-    if os_type == 'nt' and not os.path.isfile(bundled_ffmpeg_executable):
-        logger.warning(
-            f"Bundled FFmpeg not found; attempting the DLR installer: "
-            f"{bundled_ffmpeg_executable}"
-        )
-        if not check_ffmpeg():
-            logger.error("Bundled FFmpeg download/installation failed.")
+    global bundled_ffmpeg_executable, bundled_ffprobe_executable
+    if os_type == 'nt':
+        selection = select_ffmpeg(
+            script_path, progress=InstallProgress(cancel_event=_shutdown_requested))
+        if selection.runtime is None:
+            logger.error(f"Local FFmpeg runtime {selection.local_status}: "
+                         f"{selection.reason or 'ffmpeg/ffmpeg.exe and ffprobe.exe required'}")
             return False
+        bundled_ffmpeg_executable = str(selection.runtime.ffmpeg)
+        bundled_ffprobe_executable = str(selection.runtime.ffprobe)
+        logger.info(f"Local FFmpeg/FFprobe runtime validated: {selection.runtime.version}")
+        return True
 
     try:
         result = subprocess.run(
@@ -2035,8 +2035,14 @@ if os_type == 'nt':
         sys.exit(1)
     logger.info(f"Local Node runtime validated: {node_selection.runtime.version}")
 
-if not check_ffmpeg_existence():
-    logger.error("缺少ffmpeg无法进行录制，程序退出")
+try:
+    if not check_ffmpeg_existence():
+        logger.error("缺少ffmpeg无法进行录制，程序退出")
+        sys.exit(1)
+except ArchiveCancelled:
+    sys.exit(0)
+except ArchiveError as error:
+    logger.error(f"Local FFmpeg startup failed: {error}")
     sys.exit(1)
 os.makedirs(os.path.dirname(config_file), exist_ok=True)
 t3 = threading.Thread(target=backup_file_start, args=(), daemon=True)
