@@ -2,9 +2,13 @@
 
 > **e002 development branch:** Experimental per-instance graceful shutdown (terminal `Ctrl+C`, `--stop --pid`, localhost API). See [graceful shutdown protocol](docs/graceful-shutdown.md). This feature is not part of upstream v4.0.7.
 
+> **Platform scope of this fork / 本分支的系统支持范围:** Windows x64 only for the planned Alpha1. Linux and macOS require further development and testing; startup on non-Windows systems is rejected before dependency initialization. The upstream Linux/macOS and Docker instructions below are retained for reference, not supported installation procedures for this branch.
+>
+> 本分支的 Alpha1 计划仅支持 Windows x64。Linux 和 macOS 尚需进一步开发与测试，非 Windows 系统将在依赖初始化之前退出。下方原项目的 Linux、macOS 和 Docker 使用说明仅供参考，不代表本分支支持这些安装方式。
+
 ## 💡简介
 [![Python Version](https://img.shields.io/badge/python-3.11.6-blue.svg)](https://www.python.org/downloads/release/python-3116/)
-[![Supported Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux-blue.svg)](https://github.com/ihmily/DouyinLiveRecorder)
+[![Supported Platforms](https://img.shields.io/badge/platform-Windows%20x64-blue.svg)](https://github.com/asterazur/DouyinLiveRecorder/tree/DLR_4.0.7_e002)
 [![Docker Pulls](https://img.shields.io/docker/pulls/ihmily/douyin-live-recorder?label=Docker%20Pulls&color=blue&logo=docker)](https://hub.docker.com/r/ihmily/douyin-live-recorder/tags)
 ![GitHub issues](https://img.shields.io/github/issues/ihmily/DouyinLiveRecorder.svg)
 [![Latest Release](https://img.shields.io/github/v/release/ihmily/DouyinLiveRecorder)](https://github.com/ihmily/DouyinLiveRecorder/releases/latest)
@@ -16,9 +20,9 @@
 
 ## FFmpeg identification / FFmpeg 进程识别
 
-For external process supervision, selecting a deterministic FFmpeg executable path is important. A process ID alone does not prove which recorder installation owns a child process. On Windows, the proposed approach uses the recorder's own `ffmpeg/ffmpeg.exe`, including first-run download when missing, and avoids modifying the current process's `PATH` for FFmpeg discovery.
+For external process supervision, selecting a deterministic FFmpeg executable path is important. A process ID alone does not prove which recorder installation owns a child process. This branch validates its own `ffmpeg/ffmpeg.exe` and `ffmpeg/ffprobe.exe` without searching or changing `PATH`. Missing or incompatible local dependencies currently stop startup; pinned first-run installation and authorized repair are under development.
 
-为了安全地管理外部进程，应以明确路径选择 FFmpeg。仅凭进程 ID 无法证明子进程属于哪个录制器安装。在 Windows 上，建议使用录制器自身的 `ffmpeg/ffmpeg.exe`，首次缺失时保留下载安装功能，并避免为查找 FFmpeg 修改当前进程的 `PATH`。
+为了安全地管理外部进程，应以明确路径选择 FFmpeg。仅凭进程 ID 无法证明子进程属于哪个录制器安装。本分支验证录制器自身的 `ffmpeg/ffmpeg.exe` 和 `ffmpeg/ffprobe.exe`，不搜索或修改 `PATH`。当前缺少本地依赖或依赖不兼容时会停止启动；固定版本的首次安装和经授权的修复功能仍在开发中。
 
 The rationale, backward-compatibility considerations, and verification plan are described in [FFmpeg process identification and ownership](FFMPEG_PROCESS_OWNERSHIP.md).
 

@@ -12,6 +12,14 @@ import asyncio
 import os
 import sys
 
+# Alpha1 is a Windows-only fork. Reject other platforms before importing
+# recorder modules, running legacy installers or touching recorder files.
+if os.name != "nt":
+    sys.exit(
+        "This modified DouyinLiveRecorder version currently supports Windows only. "
+        "Linux and macOS support requires further development and testing."
+    )
+
 # Handle the external stop command before importing heavy recorder dependencies.
 from shutdown_control import ShutdownControlServer, shutdown_cli
 

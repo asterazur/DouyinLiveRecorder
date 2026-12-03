@@ -10,8 +10,9 @@ authorized repair and early startup control are still pending.
 
 Six compile calls (Douyu twice, LiveMe, Haixiu, Taobao and Douyin X-Bogus)
 and the Migu direct script call use recorder_js. Migu uses an async worker
-thread for its bounded direct execution. Non-Windows retains its legacy
-runtime selection. Existing remote JavaScript (Douyu) is not sandboxed;
+thread for its bounded direct execution. Legacy non-Windows runtime
+selection is retained for future porting; main.py rejects non-Windows
+startup before dependency initialization. Existing remote JavaScript (Douyu) is not sandboxed;
 process ownership and output/time limits do not establish trust in code.
 
 The main shutdown event is visible to the Node executor immediately;

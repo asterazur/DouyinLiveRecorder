@@ -13,7 +13,8 @@ The validation uses bounded owned subprocesses, cancellation, a minimal
 child environment and no network or disk media fixture. Production
 recording, conversion and Douyin preflight receive the validated absolute
 paths. The old Windows Lanzou download and unsafe extraction path is
-removed from ffmpeg_install.py; Linux/macOS paths remain unchanged.
+removed from ffmpeg_install.py. Legacy Linux/macOS paths are retained for
+future porting, not supported by this Windows-only recorder entry point.
 
 Missing/invalid dependencies stop startup and are not overwritten.
 Pinned installation, durable failed-install state, authorized repair,
