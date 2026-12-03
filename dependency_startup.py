@@ -1,0 +1,217 @@
+"""Startup dependency decisions and authorized recovery (Windows Alpha1).
+
+No work on import. The caller must own the recorder installation for the
+whole runtime lifetime; this module additionally serializes cooperating
+startup transactions. Do not call it from an already running recorder.
+The UI/control listener and core build validation are separate integration.
+"""
+from dataclasses import dataclass
+from datetime import datetime
+import os
+from pathlib import Path
+
+from archive_extract import ArchiveError, ArchiveCancelled, _check
+from dependency_download import DownloadProgress, DownloadError, _check_path, _locked
+from dependency_install import InstallProgress, _destination_lock, _publication_lock, verify_file
+from dependency_integrity import (load_manifest, publication_pending,
+                                  verify_dependency_inventory)
+from dependency_sources import FFMPEG_SOURCES
+from node_runtime import select_node
+from ffmpeg_runtime import select_ffmpeg
+import node_archive
+import ffmpeg_archive
+import archive_7z
+
+
+@dataclass(frozen=True)
+class Assessment:
+    component: str
+    status: str
+    reason: str = ""
+    runtime: object = None
+
+
+class DependencyActionRequired(ArchiveError):
+    def __init__(self, assessment):
+        self.assessment = assessment
+        super().__init__(f"{assessment.component}: {assessment.status}: {assessment.reason}")
+
+
+def _entry_exists(path):
+    try:
+        path.lstat()
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def assess_dependency(root, name, *, progress=None):
+    """Do not execute unregistered, marked or hash-mismatched binaries.
+
+    An invalid/inaccessible manifest is a global error, not a component
+    mismatch. An absent baseline for an existing directory is unregistered.
+    No baseline is created or modified by this function.
+    """
+    if name not in ("ffmpeg", "node"):
+        raise ArchiveError("Unknown startup dependency")
+    _check(progress)
+    root = Path(root)
+    manifest = load_manifest(root)
+    dest = root / name
+    if not _entry_exists(dest):
+        _check(progress)
+        return Assessment(name, "missing")
+    if publication_pending(dest):
+        return Assessment(name, "repair_required", "Incomplete publication")
+    if manifest is None or name not in manifest["components"]:
+        return Assessment(name, "unregistered", "No verified integrity baseline")
+    try:
+        verify_dependency_inventory(root, name, progress=progress)
+    except ArchiveCancelled:
+        raise
+    except ArchiveError as error:
+        # Distinguish a changed/unreadable file inventory from a manifest
+        # that became invalid between reads. Never repair on manifest error.
+        latest = load_manifest(root)
+        if latest != manifest:
+            raise ArchiveError("Integrity manifest changed during assessment") from None
+        return Assessment(name, "repair_required", str(error))
+    _check(progress)
+    select = select_ffmpeg if name == "ffmpeg" else select_node
+    selection = select(root, progress=progress)
+    if selection.runtime is None:
+        return Assessment(name, "repair_required",
+                          getattr(selection, "reason", None) or "Runtime compatibility check failed")
+    _check(progress)
+    return Assessment(name, "ready", runtime=selection.runtime)
+
+
+def _safe_directory(path):
+    if not _check_path(path, directory=True):
+        path.mkdir()
+        _check_path(path, directory=True)
+    return path
+
+
+def _backup_existing(root, name, approved, progress):
+    """Move exactly one approved component; never delete or replace files."""
+    destination = root / name
+    if os.name != "nt":
+        raise ArchiveError("Dependency repair is supported only on Windows")
+    with _destination_lock(destination), _publication_lock(destination):
+        _check(progress)
+        # Reassess under ownership to avoid renaming an installation that
+        # was repaired while the requester was open.
+        current = assess_dependency(root, name, progress=progress)
+        if current.status != approved.status or current.reason != approved.reason:
+            raise ArchiveError("Dependency state changed; request fresh repair approval")
+        if not _entry_exists(destination):
+            raise ArchiveError("Approved dependency no longer exists")
+        stamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S%z")
+        for index in range(100):
+            suffix = "" if index == 0 else f"-{index:02d}"
+            backup = root / f"{name}.backup-{stamp}{suffix}"
+            if _entry_exists(backup):
+                continue
+            _check(progress)
+            try:
+                # On Windows rename is non-replacing. No recursive copy,
+                # delete, traversal or automatic rollback of this backup.
+                os.rename(destination, backup)
+            except OSError as error:
+                raise ArchiveError("Could not preserve dependency: " + str(error)) from None
+            return backup
+        raise ArchiveError("No unused timestamped dependency backup name")
+
+
+def _source(source, extractor, progress):
+    # Explicit catalogue selection only. A ZIP can be selected when the
+    # package does not include 7zr. Never hide a bad extractor or failed
+    # download by switching sources behind the user's back.
+    if source is None:
+        source = next(s for s in FFMPEG_SOURCES
+                      if s.archive_format == ("7z" if extractor is not None else "zip"))
+    if source not in FFMPEG_SOURCES:
+        raise ArchiveError("Unapproved FFmpeg startup source")
+    if source.archive_format == "7z":
+        if extractor is None:
+            raise ArchiveError("Pinned 7z extractor required")
+        verify_file(Path(extractor), archive_7z.EXTRACTOR_SIZE,
+                    archive_7z.EXTRACTOR_SHA256, progress=progress)
+    return source
+
+
+def prepare_dependencies(root, *, authorize_repair=None, ffmpeg_source=None,
+                         extractor=None, stop_event=None, pause_event=None,
+                         on_progress=None, on_backup=None):
+    """Ensure FFmpeg then Node, using only trusted pins and persisted baselines.
+
+    authorize_repair(Assessment) must return the boolean True explicitly.
+    Unregistered existing files may be preserved and replaced via the same
+    approval; manual enrollment is intentionally not implemented here.
+    on_progress(component, scope, snapshot) is observational; scopes are
+    download/install/verification. on_backup(component, path) receives
+    the actual preserved path. Download pause/cancel and all failures
+    propagate; never report ready or switch mirrors after a failure.
+    """
+    if os.name != "nt":
+        raise ArchiveError("Dependency startup is supported only on Windows")
+    root = Path(root).resolve(strict=True)
+    if not root.is_dir():
+        raise ArchiveError("Recorder root unavailable")
+
+    def progress(name, scope):
+        callback = None if on_progress is None else (
+            lambda snapshot: on_progress(name, scope, snapshot))
+        return InstallProgress(callback, stop_event)
+
+    initial = progress("ffmpeg", "verification")
+    _check(initial)
+    # Authenticate before doing anything destructive or downloading.
+    load_manifest(root)
+    lock_root = _safe_directory(root / ".dependency-locks")
+    with _locked(lock_root / "startup"):
+        _check(initial)
+        load_manifest(root)
+        _safe_directory(root / "config")
+        ready = {}
+        for name in ("ffmpeg", "node"):
+            check = progress(name, "verification")
+            assessment = assess_dependency(root, name, progress=check)
+            if assessment.status == "ready":
+                ready[name] = assessment.runtime
+                continue
+
+            if assessment.status != "missing":
+                if authorize_repair is None or authorize_repair(assessment) is not True:
+                    raise DependencyActionRequired(assessment)
+            _check(check)
+            # Validate explicit source/extractor and prepare cache before
+            # moving an existing dependency out of its normal location.
+            source = _source(ffmpeg_source, extractor, check) if name == "ffmpeg" else None
+            cache = _safe_directory(root / ".dependency-cache")
+            if assessment.status != "missing":
+                backup = _backup_existing(root, name, assessment, check)
+                if on_backup is not None:
+                    on_backup(name, backup)
+            _check(check)
+            install = progress(name, "install")
+            callback = None if on_progress is None else (
+                lambda snapshot, component=name: on_progress(component, "download", snapshot))
+            download = DownloadProgress(callback, pause_event=pause_event, cancel_event=stop_event)
+            destination = root / name
+            if name == "ffmpeg":
+                ffmpeg_archive.install_pinned_dependency(
+                    source, cache, destination, extractor=extractor,
+                    download_progress=download, install_progress=install,
+                    enroll_manifest=True)
+            else:
+                node_archive.install_pinned_dependency(
+                    cache, destination, download_progress=download,
+                    install_progress=install, enroll_manifest=True)
+            _check(check)
+            assessment = assess_dependency(root, name, progress=check)
+            if assessment.status != "ready":
+                raise DependencyActionRequired(assessment)
+            ready[name] = assessment.runtime
+        return ready

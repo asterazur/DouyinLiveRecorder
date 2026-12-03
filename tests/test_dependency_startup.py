@@ -1,0 +1,222 @@
+"""Startup policy, repair approval and actual coordinator dispatch (offline)."""
+import os
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+from archive_extract import ArchiveError, ArchiveCancelled
+from dependency_download import DownloadPaused, IntegrityError
+from dependency_install import InstallProgress
+import dependency_integrity as di
+import dependency_startup as ds
+from dependency_sources import FFMPEG_SOURCES
+from ffmpeg_runtime import FFmpegRuntime, FFmpegSelection
+from node_runtime import NodeRuntime, NodeSelection
+
+
+class StartupTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        (self.root / "config").mkdir()
+        self.runtime = {
+            "ffmpeg": FFmpegRuntime(self.root / "ffmpeg/ffmpeg.exe",
+                                    self.root / "ffmpeg/ffprobe.exe", "9.1"),
+            "node": NodeRuntime(self.root / "node/node.exe", "v24.22.0")}
+        for name, result in (("select_ffmpeg", FFmpegSelection(self.runtime["ffmpeg"], "valid")),
+                             ("select_node", NodeSelection(self.runtime["node"], "valid"))):
+            p = patch.object(ds, name, return_value=result)
+            setattr(self, name, p.start())
+            self.addCleanup(p.stop)
+
+    def enroll(self, name):
+        dest = self.root / name
+        di.begin_publication(dest)
+        dest.mkdir()
+        (dest / (name + ".exe")).write_bytes(b"fixture")
+        if name == "ffmpeg":
+            (dest / "ffprobe.exe").write_bytes(b"fixture")
+        di.enroll_pinned_component(dest, version="test", source="fixture",
+                                  inventory=di.inventory_tree(dest))
+        di.finish_publication(dest)
+
+    def test_missing_dependency_no_probe(self):
+        self.assertEqual(ds.assess_dependency(self.root, "node").status, "missing")
+        self.select_node.assert_not_called()
+
+    def test_unregistered_existing_no_probe(self):
+        (self.root / "node").mkdir()
+        self.assertEqual(ds.assess_dependency(self.root, "node").status, "unregistered")
+        self.select_node.assert_not_called()
+        self.assertIsNone(di.load_manifest(self.root))
+
+    def test_enrolled_dependency_ready(self):
+        self.enroll("node")
+        result = ds.assess_dependency(self.root, "node")
+        self.assertEqual(result.status, "ready")
+        self.assertEqual(result.runtime, self.runtime["node"])
+
+    def test_damaged_dependency_no_probe(self):
+        self.enroll("node")
+        before = di.load_manifest(self.root)
+        (self.root / "node/node.exe").write_bytes(b"changed")
+        self.assertEqual(ds.assess_dependency(self.root, "node").status, "repair_required")
+        self.select_node.assert_not_called()
+        self.assertEqual(di.load_manifest(self.root), before)
+
+    def test_marked_dependency_no_probe(self):
+        dest = self.root / "node"
+        di.begin_publication(dest)
+        dest.mkdir()
+        self.assertEqual(ds.assess_dependency(self.root, "node").status, "repair_required")
+        self.select_node.assert_not_called()
+
+    def test_runtime_failure_requires_repair(self):
+        self.enroll("ffmpeg")
+        self.select_ffmpeg.return_value = FFmpegSelection(None, "invalid", "test failure")
+        result = ds.assess_dependency(self.root, "ffmpeg")
+        self.assertEqual((result.status, result.reason), ("repair_required", "test failure"))
+
+    def test_bad_manifest_global_failure_even_if_dependency_missing(self):
+        (self.root / "config" / di.MANIFEST_NAME).write_bytes(b"bad")
+        with self.assertRaises(ArchiveError):
+            ds.assess_dependency(self.root, "node")
+        self.select_node.assert_not_called()
+
+    def test_cancel_before_inspection(self):
+        stop = threading.Event()
+        stop.set()
+        with self.assertRaises(ArchiveCancelled):
+            ds.assess_dependency(self.root, "node",
+                                 progress=InstallProgress(cancel_event=stop))
+
+    def test_source_prefers_zip_when_no_extractor(self):
+        self.assertEqual(ds._source(None, None, None), FFMPEG_SOURCES[2])
+
+    def test_bad_extractor_does_not_fall_back_to_zip(self):
+        with patch.object(ds, "verify_file", side_effect=ArchiveError("bad extractor")):
+            with self.assertRaisesRegex(ArchiveError, "bad extractor"):
+                ds._source(None, self.root / "7zr.exe", None)
+
+
+class WindowsCoordinatorTests(unittest.TestCase):
+    setUp = StartupTests.setUp
+    enroll = StartupTests.enroll
+
+    def fake_ffmpeg(self, source, cache, destination, **kwargs):
+        self.assertTrue(kwargs["enroll_manifest"])
+        self.assertEqual(source, FFMPEG_SOURCES[2])
+        self.assertEqual(destination, self.root / "ffmpeg")
+        self.enroll("ffmpeg")
+
+    def fake_node(self, cache, destination, **kwargs):
+        self.assertTrue(kwargs["enroll_manifest"])
+        self.assertEqual(destination, self.root / "node")
+        self.enroll("node")
+
+    @unittest.skipUnless(os.name == "nt", "Windows startup coordination")
+    def test_missing_installs_in_order_and_ready_reuses(self):
+        order = []
+        def ff(*args, **kwargs):
+            order.append("ffmpeg")
+            self.fake_ffmpeg(*args, **kwargs)
+        def node(*args, **kwargs):
+            order.append("node")
+            self.fake_node(*args, **kwargs)
+        with patch.object(ds.ffmpeg_archive, "install_pinned_dependency", side_effect=ff) as f, \
+                patch.object(ds.node_archive, "install_pinned_dependency", side_effect=node) as n:
+            self.assertEqual(ds.prepare_dependencies(self.root), self.runtime)
+            self.assertEqual(ds.prepare_dependencies(self.root), self.runtime)
+            f.assert_called_once()
+            n.assert_called_once()
+        self.assertEqual(order, ["ffmpeg", "node"])
+
+    @unittest.skipUnless(os.name == "nt", "Windows startup coordination")
+    def test_unregistered_without_approval_preserved(self):
+        dest = self.root / "ffmpeg"
+        dest.mkdir()
+        (dest / "keep").write_bytes(b"original")
+        with patch.object(ds.ffmpeg_archive, "install_pinned_dependency") as install:
+            with self.assertRaises(ds.DependencyActionRequired) as result:
+                ds.prepare_dependencies(self.root)
+            self.assertEqual(result.exception.assessment.status, "unregistered")
+            install.assert_not_called()
+        self.assertEqual((dest / "keep").read_bytes(), b"original")
+
+    @unittest.skipUnless(os.name == "nt", "Windows startup coordination")
+    def test_approved_repair_preserves_old_component(self):
+        self.enroll("ffmpeg")
+        self.enroll("node")
+        (self.root / "ffmpeg/ffmpeg.exe").write_bytes(b"changed")
+        node_record = di.load_manifest(self.root)["components"]["node"]
+        backups = []
+        with patch.object(ds.ffmpeg_archive, "install_pinned_dependency",
+                          side_effect=self.fake_ffmpeg) as f, \
+                patch.object(ds.node_archive, "install_pinned_dependency") as n:
+            result = ds.prepare_dependencies(self.root, authorize_repair=lambda _: True,
+                                             on_backup=lambda name, path: backups.append((name, path)))
+            self.assertEqual(result, self.runtime)
+            f.assert_called_once()
+            n.assert_not_called()
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0][0], "ffmpeg")
+        self.assertEqual((backups[0][1] / "ffmpeg.exe").read_bytes(), b"changed")
+        self.assertEqual(di.load_manifest(self.root)["components"]["node"], node_record)
+
+    @unittest.skipUnless(os.name == "nt", "Windows startup coordination")
+    def test_repair_failure_preserves_backup_and_stops_before_node(self):
+        self.enroll("ffmpeg")
+        (self.root / "ffmpeg/ffmpeg.exe").write_bytes(b"changed")
+        with patch.object(ds.ffmpeg_archive, "install_pinned_dependency",
+                          side_effect=IntegrityError("test")) as f, \
+                patch.object(ds.node_archive, "install_pinned_dependency") as n:
+            with self.assertRaises(IntegrityError):
+                ds.prepare_dependencies(self.root, authorize_repair=lambda _: True)
+            f.assert_called_once()
+            n.assert_not_called()
+        self.assertFalse((self.root / "ffmpeg").exists())
+        self.assertEqual(len(list(self.root.glob("ffmpeg.backup-*"))), 1)
+
+    @unittest.skipUnless(os.name == "nt", "Windows startup coordination")
+    def test_paused_download_does_not_switch_source_or_continue(self):
+        with patch.object(ds.ffmpeg_archive, "install_pinned_dependency",
+                          side_effect=DownloadPaused("test")) as f, \
+                patch.object(ds.node_archive, "install_pinned_dependency") as n:
+            with self.assertRaises(DownloadPaused):
+                ds.prepare_dependencies(self.root)
+            f.assert_called_once()
+            n.assert_not_called()
+
+    @unittest.skipUnless(os.name == "nt", "Windows startup coordination")
+    def test_approval_state_change_refused(self):
+        dest = self.root / "ffmpeg"
+        dest.mkdir()
+        def approve(_):
+            dest.rmdir()
+            self.enroll("ffmpeg")
+            return True
+        with patch.object(ds.ffmpeg_archive, "install_pinned_dependency") as f:
+            with self.assertRaisesRegex(ArchiveError, "state changed"):
+                ds.prepare_dependencies(self.root, authorize_repair=approve)
+            f.assert_not_called()
+        self.assertTrue(dest.is_dir())
+        self.assertFalse(list(self.root.glob("ffmpeg.backup-*")))
+
+    @unittest.skipUnless(os.name == "nt", "Windows startup coordination")
+    def test_invalid_manifest_no_install_no_repair(self):
+        path = self.root / "config" / di.MANIFEST_NAME
+        path.write_bytes(b"bad")
+        with patch.object(ds.ffmpeg_archive, "install_pinned_dependency") as f, \
+                patch.object(ds.node_archive, "install_pinned_dependency") as n:
+            with self.assertRaises(ArchiveError):
+                ds.prepare_dependencies(self.root, authorize_repair=lambda _: self.fail("approval"))
+            f.assert_not_called()
+            n.assert_not_called()
+        self.assertEqual(path.read_bytes(), b"bad")
+
+
+if __name__ == "__main__":
+    unittest.main()

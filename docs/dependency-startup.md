@@ -1,0 +1,30 @@
+# Startup dependency coordinator (D2c.2b)
+
+This module is an intermediate, independently testable coordinator;
+main.py does not yet invoke it. The caller must establish trusted core
+inventory and exclusive recorder lifetime ownership before invoking it.
+The startup transaction lock only serializes cooperating startup calls,
+not other running recorders or external tools.
+
+Authenticate existing manifest before installation. Invalid/inaccessible
+manifest is a global failure and is preserved. Missing component is
+installed from the pinned source; a marked, unregistered, modified or
+functionally invalid existing component needs explicit repair approval.
+No unregistered or hash-mismatched binary is executed. A valid enrolled
+component is hashed before its runtime test, and is not reinstalled.
+Automatic enrollment is enabled in the pinned installer calls.
+
+Repair rechecks state under destination and publication locks before
+moving the exact component to a same-parent timestamped, non-replacing
+backup. No automatic deletion or rollback. The backup is preserved if
+replacement fails. Only one affected component is moved; other manifest
+records survive. Manual acceptance/enrollment and invalid-manifest recovery
+require separate explicit policy and are not implemented yet.
+
+FFmpeg is prepared before Node. Choose an explicit catalogue source;
+default to GitHub 7z if a supplied extractor passes its pin, otherwise
+GitHub ZIP only when no extractor was supplied. No silent mirror switch,
+including on pause, integrity error or invalid extractor. Production
+Tools path, alternate-source requests and early shutdown/progress controls
+remain to be integrated. Installer cache/staging cleanup warnings are
+currently handled by their existing infrastructure.
