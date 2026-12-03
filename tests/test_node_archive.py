@@ -18,6 +18,7 @@ import node_archive as node
 from archive_extract import ArchiveError, ArchiveCancelled
 from dependency_sources import DependencySource
 from dependency_process import run_owned_native
+from dependency_integrity import load_manifest, verify_dependency_inventory
 from test_ffmpeg_archive import pe
 
 
@@ -211,6 +212,28 @@ class NodeTests(unittest.TestCase):
         for name, data in self.files.items():
             self.assertEqual((self.dest / name).read_bytes(), data)
         self.assertFalse(list(self.root.glob(".node-stage-*")))
+
+    @unittest.skipUnless(os.name == "nt", "Windows publication")
+    def test_pinned_install_enrolls_complete_inventory(self):
+        (self.root / "config").mkdir()
+        with self.fixture(), patch.object(node, "_run_checks", return_value="v24.22.0"):
+            node.install_pinned_archive(self.archive, self.dest, enroll_manifest=True)
+        record = verify_dependency_inventory(self.root, "node")
+        self.assertEqual(set(record["inventory"]["files"]), set(self.files))
+        self.assertEqual(record["source"], self.source.download.source_id)
+        self.assertFalse(inst.publication_pending(self.dest))
+
+    @unittest.skipUnless(os.name == "nt", "Windows publication")
+    def test_enrollment_failure_leaves_node_marked(self):
+        (self.root / "config").mkdir()
+        with self.fixture(), patch.object(node, "_run_checks", return_value="v24.22.0"), \
+                patch.object(node, "enroll_pinned_component",
+                             side_effect=ArchiveError("manifest test failure")):
+            with self.assertRaisesRegex(ArchiveError, "manifest test failure"):
+                node.install_pinned_archive(self.archive, self.dest, enroll_manifest=True)
+        self.assertTrue(inst.publication_pending(self.dest))
+        self.assertTrue(self.dest.is_dir())
+        self.assertIsNone(load_manifest(self.root))
 
     @unittest.skipUnless(os.name == "nt", "Windows publication")
     def test_bad_hash_before_extraction(self):

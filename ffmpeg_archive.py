@@ -25,7 +25,8 @@ from dependency_install import (install_staged, publish_new, check_amd64_pe,
                                 copy_and_verify)
 import archive_7z
 from dependency_sources import FFMPEG_SOURCES
-from dependency_integrity import inventory_tree, require_inventory, PublicationReadback
+from dependency_integrity import (inventory_tree, require_inventory, PublicationReadback,
+                                  enroll_pinned_component)
 
 CHUNK = 1024 * 1024
 MAX_ARCHIVE = 512 * CHUNK
@@ -276,7 +277,7 @@ _PINNED_FILES = {
 
 def _install(destination, expected_sha256, acquire, *, progress=None,
              archive_format="zip", extractor=None, pinned_version=None,
-             cleanup_warnings=None):
+             cleanup_warnings=None, manifest_source=None):
     _check(progress)
     _report(progress, "preparing")
     expected = _expected_digest(expected_sha256)
@@ -330,6 +331,10 @@ def _install(destination, expected_sha256, acquire, *, progress=None,
         observed = inventory_tree(target, progress=PublicationReadback(progress),
                                   phase="hashing_published_distribution")
         require_inventory(staged_inventory, observed)
+        if manifest_source is not None:
+            _report(progress, "enrolling_integrity", force=True)
+            enroll_pinned_component(target, version=pinned_version,
+                                    source=manifest_source, inventory=observed)
 
     try:
         return install_staged(
@@ -372,7 +377,7 @@ def install_from_archive(archive, expected_sha256, destination, *, progress=None
 
 
 def install_pinned_archive(archive, source, destination, *, extractor=None,
-                           progress=None, cleanup_warnings=None):
+                           progress=None, cleanup_warnings=None, enroll_manifest=False):
     """Install an approved catalogue asset, with explicit archive format.
 
     This local entry point does not own or delete the downloader cache.
@@ -397,14 +402,15 @@ def install_pinned_archive(archive, source, destination, *, extractor=None,
             destination, source.download.sha256, acquire,
             archive_format=source.archive_format, extractor=extractor,
             pinned_version=source.version, progress=progress,
-            cleanup_warnings=cleanup_warnings)
+            cleanup_warnings=cleanup_warnings,
+            manifest_source=source.download.source_id if enroll_manifest else None)
 
     return _with_outcome(progress, operation)
 
 
 def install_pinned_dependency(source, cache_root, destination, *, extractor=None,
                               download_progress=None, install_progress=None,
-                              restart=False):
+                              restart=False, enroll_manifest=False):
     """Coordinate one explicit catalogue source; no automatic fallback.
 
     Download cancellation follows downloader policy. After acquisition,
@@ -423,7 +429,8 @@ def install_pinned_dependency(source, cache_root, destination, *, extractor=None
         source.download, cache_root, destination,
         lambda archive, target, warnings: install_pinned_archive(
             archive, source, target, extractor=extractor,
-            progress=install_progress, cleanup_warnings=warnings),
+            progress=install_progress, cleanup_warnings=warnings,
+            enroll_manifest=enroll_manifest),
         download_progress=download_progress, install_progress=install_progress,
         restart=restart)
 

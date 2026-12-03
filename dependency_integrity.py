@@ -5,6 +5,7 @@ Only callers that have independently verified a build/archive or explicitly
 authorized a manual baseline may persist it. The public application key
 discourages casual editing; it is NOT an attacker-resistant trust anchor.
 """
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -14,7 +15,7 @@ import stat
 import tempfile
 
 from archive_extract import ArchiveError, ArchiveCancelled, _check, _report
-from dependency_download import _atomic_replace
+from dependency_download import _atomic_replace, _check_path, _locked, DownloadError
 
 MANIFEST_NAME = "DLR_Integrity.dat"
 MAGIC = b"DLRINT\x01"
@@ -252,6 +253,66 @@ def load_manifest(root):
         raise ArchiveError("Integrity manifest too large")
     with path.open("rb") as stream:
         return open_manifest(stream.read(MAX_MANIFEST + 1))
+
+
+def enroll_pinned_component(destination, *, version, source, inventory):
+    """Commit a verified installation before clearing its publication marker.
+
+    Called only by pinned installers after independent destination readback,
+    while holding the publication lock. The shared manifest lock prevents
+    lost component updates. Never acquire a publication lock from within
+    this manifest transaction. Existing invalid manifests are not replaced.
+    """
+    destination = Path(destination)
+    name = destination.name.lower()
+    if name not in ("node", "ffmpeg"):
+        raise ArchiveError("Unsupported pinned integrity component")
+    root = destination.parent
+    if not publication_pending(destination):
+        raise ArchiveError("Integrity enrollment requires pending publication")
+    _regular(destination, directory=True)
+    record = {
+        "version": version, "source": source, "reference": "pinned_archive",
+        "verified_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "inventory": inventory,
+    }
+    candidate = {"schema": 1, "components": {name: record}}
+    _validate_manifest(candidate)
+    try:
+        # config must already exist; the startup coordinator owns its creation.
+        _regular(root / "config", directory=True)
+        lock_root = root / ".dependency-locks"
+        _check_path(lock_root, directory=True)
+        with _locked(lock_root / "manifest"):
+            manifest = load_manifest(root)
+            if manifest is None:
+                manifest = {"schema": 1, "components": {}}
+            manifest["components"][name] = record
+            save_manifest(root, manifest)
+            if load_manifest(root) != manifest:
+                raise ArchiveError("Integrity manifest readback mismatch")
+    except (OSError, DownloadError) as error:
+        raise ArchiveError("Integrity manifest enrollment failed: " + str(error)) from None
+
+
+def verify_dependency_inventory(root, name, *, progress=None):
+    """Check an enrolled dependency without executing it or changing its baseline."""
+    if name not in ("node", "ffmpeg"):
+        raise ArchiveError("Unsupported dependency integrity component")
+    _check(progress)
+    root = Path(root)
+    destination = root / name
+    if publication_pending(destination):
+        raise ArchiveError("Incomplete dependency publication requires repair")
+    manifest = load_manifest(root)
+    if manifest is None or name not in manifest["components"]:
+        raise ArchiveError("Dependency integrity baseline unavailable: " + name)
+    record = manifest["components"][name]
+    require_inventory(record["inventory"], inventory_tree(destination, progress=progress))
+    if publication_pending(destination):
+        raise ArchiveError("Incomplete dependency publication requires repair")
+    _check(progress)
+    return record
 
 
 def publication_marker(destination):

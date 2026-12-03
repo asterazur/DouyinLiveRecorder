@@ -15,7 +15,8 @@ from archive_extract import ArchiveError, ArchiveCancelled, extract_zip, _entry_
 from dependency_install import (InstallProgress, copy_and_verify, verify_file,
                                 check_amd64_pe, install_staged, install_cached)
 from dependency_process import run_owned_native
-from dependency_integrity import inventory_tree, require_inventory, PublicationReadback
+from dependency_integrity import (inventory_tree, require_inventory, PublicationReadback,
+                                  enroll_pinned_component)
 from dependency_sources import NODE_SOURCE
 
 WRAPPER = "node-v24.22.0-win-x64"
@@ -177,7 +178,7 @@ def _run_checks(base, progress):
 
 
 def install_pinned_archive(archive, destination, *, progress=None,
-                           cleanup_warnings=None):
+                           cleanup_warnings=None, enroll_manifest=False):
     """Install from a local verified reference; never delete that reference."""
     source = NODE_SOURCE.download
     archive = Path(archive)
@@ -220,6 +221,10 @@ def install_pinned_archive(archive, destination, *, progress=None,
             raise ArchiveError(
                 "Published Node distribution verification failed; "
                 "destination requires inspection or repair") from None
+        if enroll_manifest:
+            _report(progress, "enrolling_integrity", force=True)
+            enroll_pinned_component(target, version=NODE_SOURCE.version,
+                                    source=source.source_id, inventory=observed)
 
     try:
         _check(progress)
@@ -248,7 +253,7 @@ def install_pinned_archive(archive, destination, *, progress=None,
 
 def install_pinned_dependency(cache_root, destination, *,
                               download_progress=None, install_progress=None,
-                              restart=False):
+                              restart=False, enroll_manifest=False):
     """Consume only the official pinned source under both ownership locks."""
     if Path(destination).name.lower() != "node":
         raise ArchiveError("Destination directory must be named node")
@@ -259,6 +264,6 @@ def install_pinned_dependency(cache_root, destination, *,
         NODE_SOURCE.download, cache_root, destination,
         lambda archive, target, warnings: install_pinned_archive(
             archive, target, progress=install_progress,
-            cleanup_warnings=warnings),
+            cleanup_warnings=warnings, enroll_manifest=enroll_manifest),
         download_progress=download_progress, install_progress=install_progress,
         restart=restart)

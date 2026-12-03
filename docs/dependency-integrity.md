@@ -27,10 +27,21 @@ failure or power loss. A stale marker is conservative, not proof of
 corruption. Locks coordinate cooperating installers, not hostile
 concurrent modifications.
 
-Next: connect the startup coordinator, trustworthy frozen-build inventory,
-manifest enrollment/verification and authorized repair. The current commit
-does not yet persist or compare the manifest in main.py, and does not
-retroactively identify incomplete legacy installations with no marker.
+Pinned installer callers may explicitly enable enroll_manifest=True.
+After successful publication readback, the installer commits the verified
+component record to config/DLR_Integrity.dat under a shared manifest lock
+and authenticates the saved file by reading it back. Only then can it
+remove the publication marker and permit cache cleanup. An invalid existing
+manifest is preserved and enrollment failure leaves the dependency marked.
+The caller must create config first. The lock order is destination, cache,
+publication, manifest; no reverse acquisition. Standalone installer tools
+retain opt-out by default. verify_dependency_inventory checks an existing
+baseline without running executables or updating the baseline.
+
+Next: connect the startup coordinator, trustworthy frozen-build inventory
+and authorized repair. main.py does not yet invoke enrollment or comparison,
+and incomplete legacy installations with no marker are not retroactively
+identified.
 Manual baselines must be explicitly authorized, and a missing/invalid
 manifest must never silently bless installed files. Core inventory must
 be supplied by the release build, excluding runtime/user data.

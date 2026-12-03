@@ -13,7 +13,7 @@ from archive_extract import ArchiveError, ArchiveCancelled
 from dependency_download import DownloadSpec
 from dependency_sources import DependencySource, FFMPEG_SOURCES
 from dependency_install import verify_file
-from dependency_integrity import publication_pending
+from dependency_integrity import publication_pending, verify_dependency_inventory
 from test_ffmpeg_archive import pe
 
 
@@ -85,6 +85,33 @@ class PinnedInstallTests(unittest.TestCase):
             self.assertEqual((self.dest / name).read_bytes(), data)
         self.assertFalse(list(self.root.glob(".ffmpeg-stage-*")))
         self.assertFalse(publication_pending(self.dest))
+
+    @unittest.skipUnless(os.name == "nt", "Windows publication")
+    def test_pinned_install_enrolls_complete_inventory(self):
+        source = self.make_zip()
+        (self.root / "config").mkdir()
+        with patch.object(ff, "FFMPEG_SOURCES", (source,)), \
+                patch.object(ff, "_PINNED_FILES", self.pins), \
+                patch.object(ff, "_run_checks", return_value="ffmpeg version 9.1-test"):
+            ff.install_pinned_archive(self.archive, source, self.dest, enroll_manifest=True)
+        record = verify_dependency_inventory(self.root, "ffmpeg")
+        self.assertEqual(set(record["inventory"]["files"]), set(self.files))
+        self.assertEqual(record["source"], source.download.source_id)
+        self.assertFalse(publication_pending(self.dest))
+
+    @unittest.skipUnless(os.name == "nt", "Windows publication")
+    def test_enrollment_failure_leaves_ffmpeg_marked(self):
+        source = self.make_zip()
+        (self.root / "config").mkdir()
+        with patch.object(ff, "FFMPEG_SOURCES", (source,)), \
+                patch.object(ff, "_PINNED_FILES", self.pins), \
+                patch.object(ff, "_run_checks", return_value="ffmpeg version 9.1-test"), \
+                patch.object(ff, "enroll_pinned_component",
+                             side_effect=ArchiveError("manifest test failure")):
+            with self.assertRaisesRegex(ArchiveError, "manifest test failure"):
+                ff.install_pinned_archive(self.archive, source, self.dest, enroll_manifest=True)
+        self.assertTrue(publication_pending(self.dest))
+        self.assertTrue(self.dest.is_dir())
 
     @unittest.skipUnless(os.name == "nt", "Windows publication")
     def test_postpublication_same_size_damage_rejected(self):

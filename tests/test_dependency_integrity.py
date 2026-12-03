@@ -106,6 +106,73 @@ class IntegrityTests(unittest.TestCase):
         with self.assertRaises(ArchiveError):
             di.inventory_tree(self.node)
 
+    def enroll(self, dest, inventory):
+        return di.enroll_pinned_component(dest, version="test",
+                                          source="fixture", inventory=inventory)
+
+    def test_enrollment_preserves_other_components(self):
+        di.save_manifest(self.root, self.manifest)
+        dest = self.root / "ffmpeg"
+        di.begin_publication(dest)
+        dest.mkdir()
+        (dest / "ffmpeg.exe").write_bytes(b"fixture")
+        self.enroll(dest, di.inventory_tree(dest))
+        value = di.load_manifest(self.root)
+        self.assertEqual(value["components"]["node"], self.manifest["components"]["node"])
+        self.assertEqual(value["components"]["ffmpeg"]["reference"], "pinned_archive")
+        self.assertTrue(di.publication_pending(dest))
+        di.finish_publication(dest)
+        self.assertEqual(di.verify_dependency_inventory(self.root, "ffmpeg"),
+                         value["components"]["ffmpeg"])
+
+    def test_enrollment_requires_marker(self):
+        with self.assertRaisesRegex(ArchiveError, "pending publication"):
+            self.enroll(self.node, self.inventory)
+        self.assertIsNone(di.load_manifest(self.root))
+
+    def test_enrollment_refuses_invalid_manifest(self):
+        dest = self.root / "ffmpeg"
+        di.begin_publication(dest)
+        dest.mkdir()
+        path = self.root / "config" / di.MANIFEST_NAME
+        path.write_bytes(b"damaged")
+        with self.assertRaises(ArchiveError):
+            self.enroll(dest, di.inventory_tree(dest))
+        self.assertEqual(path.read_bytes(), b"damaged")
+        self.assertTrue(di.publication_pending(dest))
+
+    def test_enrollment_readback_mismatch_refused(self):
+        dest = self.root / "ffmpeg"
+        di.begin_publication(dest)
+        dest.mkdir()
+        with patch.object(di, "load_manifest", return_value=None):
+            with self.assertRaisesRegex(ArchiveError, "readback mismatch"):
+                self.enroll(dest, di.inventory_tree(dest))
+        self.assertTrue(di.publication_pending(dest))
+
+    def test_manifest_lock_conflict_refused(self):
+        from dependency_download import _locked
+        dest = self.root / "ffmpeg"
+        di.begin_publication(dest)
+        dest.mkdir()
+        with _locked(self.root / ".dependency-locks" / "manifest"):
+            with self.assertRaisesRegex(ArchiveError, "enrollment failed"):
+                self.enroll(dest, di.inventory_tree(dest))
+        self.assertIsNone(di.load_manifest(self.root))
+
+    def test_verify_dependency_requires_baseline(self):
+        with self.assertRaisesRegex(ArchiveError, "baseline unavailable"):
+            di.verify_dependency_inventory(self.root, "node")
+
+    def test_verify_dependency_rejects_modified_file_without_rebaseline(self):
+        di.save_manifest(self.root, self.manifest)
+        self.assertEqual(di.verify_dependency_inventory(self.root, "node"),
+                         self.manifest["components"]["node"])
+        (self.node / "node.exe").write_bytes(b"changed")
+        with self.assertRaisesRegex(ArchiveError, "changed_files=1"):
+            di.verify_dependency_inventory(self.root, "node")
+        self.assertEqual(di.load_manifest(self.root), self.manifest)
+
     def test_marker_name_case_normalized(self):
         self.assertEqual(di.publication_marker(self.root / "NODE"),
                          di.publication_marker(self.root / "node"))
