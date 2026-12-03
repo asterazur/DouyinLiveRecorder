@@ -106,6 +106,10 @@ class IntegrityTests(unittest.TestCase):
         with self.assertRaises(ArchiveError):
             di.inventory_tree(self.node)
 
+    def test_marker_name_case_normalized(self):
+        self.assertEqual(di.publication_marker(self.root / "NODE"),
+                         di.publication_marker(self.root / "node"))
+
     def test_inventory_cancellation(self):
         stop = threading.Event()
         stop.set()

@@ -256,9 +256,10 @@ def load_manifest(root):
 
 def publication_marker(destination):
     destination = Path(destination)
-    if destination.name not in ("node", "ffmpeg"):
+    name = destination.name.lower()
+    if name not in ("node", "ffmpeg"):
         raise ArchiveError("Unsupported protected dependency destination")
-    return destination.parent / (".dependency-incomplete-" + destination.name)
+    return destination.parent / (".dependency-incomplete-" + name)
 
 
 def publication_pending(destination):

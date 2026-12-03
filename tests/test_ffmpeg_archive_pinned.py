@@ -13,6 +13,7 @@ from archive_extract import ArchiveError, ArchiveCancelled
 from dependency_download import DownloadSpec
 from dependency_sources import DependencySource, FFMPEG_SOURCES
 from dependency_install import verify_file
+from dependency_integrity import publication_pending
 from test_ffmpeg_archive import pe
 
 
@@ -83,6 +84,26 @@ class PinnedInstallTests(unittest.TestCase):
         for name, data in self.files.items():
             self.assertEqual((self.dest / name).read_bytes(), data)
         self.assertFalse(list(self.root.glob(".ffmpeg-stage-*")))
+        self.assertFalse(publication_pending(self.dest))
+
+    @unittest.skipUnless(os.name == "nt", "Windows publication")
+    def test_postpublication_same_size_damage_rejected(self):
+        source = self.make_zip()
+        original_publish = ff._publish
+
+        def damaged(base, destination):
+            original_publish(base, destination)
+            (destination / "LICENSE").write_bytes(b"X" * len(self.files["LICENSE"]))
+
+        with patch.object(ff, "FFMPEG_SOURCES", (source,)), \
+                patch.object(ff, "_PINNED_FILES", self.pins), \
+                patch.object(ff, "_run_checks", return_value="ffmpeg version 9.1-test"), \
+                patch.object(ff, "_publish", side_effect=damaged):
+            with self.assertRaisesRegex(ArchiveError, "changed_files=1"):
+                ff.install_pinned_archive(self.archive, source, self.dest)
+        self.assertTrue(publication_pending(self.dest))
+        self.assertTrue(self.dest.is_dir())
+        self.assertTrue(self.archive.is_file())
 
     @unittest.skipUnless(os.name == "nt", "Windows publication")
     def test_pinned_7z_dispatch(self):

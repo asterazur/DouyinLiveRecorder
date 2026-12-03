@@ -153,6 +153,7 @@ class NodeTests(unittest.TestCase):
         self.assertTrue(self.dest.is_dir())
         self.assertTrue((cache / "archive.verified").is_file())
         self.assertNotIn("completed", events)
+        self.assertTrue(inst.publication_pending(self.dest))
         self.assertFalse(list(self.root.glob(".node-stage-*")))
         with inst._destination_lock(self.dest), dl._locked(cache):
             pass

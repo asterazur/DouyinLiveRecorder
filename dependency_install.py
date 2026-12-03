@@ -215,8 +215,10 @@ def install_staged(destination, *, archive_name, stage_prefix, acquire,
             protected = verify_published is not None
             if protected:
                 begin_publication(destination)
-            elif publication_pending(destination):
+            elif (destination.name.lower() in ("node", "ffmpeg")
+                  and publication_pending(destination)):
                 raise ArchiveError("Incomplete publication requires protected reinstall")
+            _check(progress)
             publish(base, destination)
             published = True
             if protected:
