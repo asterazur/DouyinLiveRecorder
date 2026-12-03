@@ -15,6 +15,7 @@ from archive_extract import ArchiveError, ArchiveCancelled, extract_zip, _entry_
 from dependency_install import (InstallProgress, copy_and_verify, verify_file,
                                 check_amd64_pe, install_staged, install_cached)
 from dependency_process import run_owned_native
+from dependency_integrity import inventory_tree, require_inventory, PublicationReadback
 from dependency_sources import NODE_SOURCE
 
 WRAPPER = "node-v24.22.0-win-x64"
@@ -189,7 +190,10 @@ def install_pinned_archive(archive, destination, *, progress=None,
             copy_and_verify(reader, output, source.sha256,
                             length=source.size, progress=progress)
 
+    staged_inventory = None
+
     def validate(unpacked):
+        nonlocal staged_inventory
         _report(progress, "validating_layout")
         base = _layout(unpacked)
         _check(progress)
@@ -200,11 +204,16 @@ def install_pinned_archive(archive, destination, *, progress=None,
         verify_file(base / "node.exe", NODE_SIZE, NODE_SHA256,
                     progress=progress)
         _check(progress)
-        return base, _run_checks(base, progress)
+        version = _run_checks(base, progress)
+        staged_inventory = inventory_tree(base, progress=progress, phase="hashing_staged_distribution")
+        return base, version
 
     def verify_published(staged_archive, target):
         try:
             _verify_distribution(staged_archive, target, progress, published=True)
+            observed = inventory_tree(target, progress=PublicationReadback(progress),
+                                      phase="hashing_published_distribution")
+            require_inventory(staged_inventory, observed)
         except (ArchiveError, OSError, ValueError, zipfile.BadZipFile, RuntimeError, EOFError):
             # Preserve the published directory as evidence and retain the
             # verified source cache. Do not silently remove or reuse it.

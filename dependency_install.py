@@ -19,6 +19,7 @@ import time
 
 from archive_extract import ArchiveError, ArchiveCancelled, _check, _report
 from dependency_download import CacheBusy, _check_path, _locked, consume_verified
+from dependency_integrity import begin_publication, finish_publication, publication_pending
 
 
 class InstallProgress:
@@ -205,10 +206,22 @@ def install_staged(destination, *, archive_name, stage_prefix, acquire,
             raise ArchiveError("Invalid staged publication directory")
         _report(progress, "publishing")
         _check(progress)
-        publish(base, destination)
-        published = True
-        if verify_published is not None:
-            verify_published(archive, destination)
+        # Both standalone and coordinated installers share this short-lived
+        # publication lock; the coordinator additionally owns destination/cache.
+        with _publication_lock(destination):
+            _check(progress)
+            if os.path.lexists(destination):
+                raise ArchiveError("Dependency destination already exists; not replaced")
+            protected = verify_published is not None
+            if protected:
+                begin_publication(destination)
+            elif publication_pending(destination):
+                raise ArchiveError("Incomplete publication requires protected reinstall")
+            publish(base, destination)
+            published = True
+            if protected:
+                verify_published(archive, destination)
+                finish_publication(destination)
     finally:
         try:
             temporary.cleanup()
@@ -235,6 +248,20 @@ def _destination_lock(destination):
             stack.enter_context(_locked(lock_root / destination.name.lower()))
         except CacheBusy:
             raise DestinationBusy("Dependency installation destination busy") from None
+        yield
+
+
+@contextmanager
+def _publication_lock(destination):
+    # Separate from the outer destination lock so standalone pinned installs
+    # cannot race the publication/readback of a coordinated install.
+    lock_root = destination.parent / ".dependency-locks"
+    _check_path(lock_root, directory=True)
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(_locked(lock_root / ("publish-" + destination.name.lower())))
+        except CacheBusy:
+            raise DestinationBusy("Dependency publication busy") from None
         yield
 
 

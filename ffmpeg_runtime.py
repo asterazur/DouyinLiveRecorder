@@ -12,6 +12,7 @@ import stat
 
 from archive_extract import ArchiveError, ArchiveCancelled, _check
 from dependency_install import check_amd64_pe
+from dependency_integrity import publication_pending
 from dependency_process import run_owned_native
 from node_archive import _probe_env
 
@@ -117,6 +118,8 @@ def select_ffmpeg(recorder_root, *, progress=None):
         _check(progress)
         return FFmpegSelection(None, "invalid", "Local FFmpeg directory unavailable")
     try:
+        if publication_pending(local):
+            raise ArchiveError("Incomplete dependency publication requires repair")
         if not _plain_local(local, directory=True):
             raise ArchiveError("Invalid local FFmpeg directory")
         paths = []
@@ -130,6 +133,8 @@ def select_ffmpeg(recorder_root, *, progress=None):
             paths.append(resolved)
         version = _probe(*paths, progress)
         _check(progress)
+        if publication_pending(local):
+            raise ArchiveError("Incomplete dependency publication requires repair")
         return FFmpegSelection(FFmpegRuntime(*paths, version), "valid")
     except ArchiveCancelled:
         raise

@@ -25,6 +25,7 @@ from dependency_install import (install_staged, publish_new, check_amd64_pe,
                                 copy_and_verify)
 import archive_7z
 from dependency_sources import FFMPEG_SOURCES
+from dependency_integrity import inventory_tree, require_inventory, PublicationReadback
 
 CHUNK = 1024 * 1024
 MAX_ARCHIVE = 512 * CHUNK
@@ -297,7 +298,10 @@ def _install(destination, expected_sha256, acquire, *, progress=None,
         else:
             _extract_verified(archive, unpacked, progress=progress)
 
+    staged_inventory = None
+
     def validate(unpacked):
+        nonlocal staged_inventory
         _report(progress, "validating_layout")
         base = _layout(unpacked)
         _check(progress)
@@ -317,7 +321,15 @@ def _install(destination, expected_sha256, acquire, *, progress=None,
                 r"^ffmpeg version " + re.escape(pinned_version) + r"(?:[-\s]|$)",
                 version):
             raise ArchiveError("Pinned FFmpeg runtime version mismatch")
+        if pinned_version is not None:
+            staged_inventory = inventory_tree(base, progress=progress,
+                                              phase="hashing_staged_distribution")
         return base, version
+
+    def verify_published(_archive, target):
+        observed = inventory_tree(target, progress=PublicationReadback(progress),
+                                  phase="hashing_published_distribution")
+        require_inventory(staged_inventory, observed)
 
     try:
         return install_staged(
@@ -325,7 +337,8 @@ def _install(destination, expected_sha256, acquire, *, progress=None,
             stage_prefix=".ffmpeg-stage-",
             acquire=lambda archive: acquire(archive, expected),
             extract=extract, validate=validate, publish=_publish,
-            progress=progress, cleanup_warnings=cleanup_warnings)
+            progress=progress, cleanup_warnings=cleanup_warnings,
+            verify_published=verify_published if pinned_version is not None else None)
     except ArchiveError:
         raise
     except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, EOFError):
