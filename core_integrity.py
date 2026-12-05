@@ -6,13 +6,13 @@ No signing, networking, dependency enrollment or source-mode bypass here.
 """
 import hashlib
 from pathlib import Path
-import re
 
 from archive_extract import ArchiveError, _check, _report
 from dependency_integrity import (
     _regular, _validate_inventory, inventory_tree, compare_inventory,
 )
 import official_signing
+import build_identity
 
 CORE_DOCUMENT = "DLR_CoreIntegrity.dat"
 EXECUTABLE = "DouyinLiveRecorder.exe"
@@ -24,7 +24,6 @@ TREES = REQUIRED_TREES + OPTIONAL_TREES
 CODE_SUFFIXES = frozenset((".exe", ".dll", ".pyd", ".py", ".pyc", ".pyo",
                            ".zip", ".pdb", ".bat", ".cmd", ".ps1", ".js", ".vbs",
                            ".com", ".ocx", ".sys", ".scr"))
-BUILD_FIELDS = {"build_id", "version", "git_revision", "target"}
 
 
 class CoreIntegrityError(ArchiveError):
@@ -36,19 +35,10 @@ class CoreIntegrityError(ArchiveError):
 
 
 def validate_build(identity):
-    if (type(identity) is not dict or set(identity) != BUILD_FIELDS
-            or not isinstance(identity["build_id"], str)
-            or not re.fullmatch(r"[0-9a-f]{32}", identity["build_id"])
-            or identity["build_id"] == "0" * 32
-            or not isinstance(identity["git_revision"], str)
-            or not re.fullmatch(r"[0-9a-f]{40}", identity["git_revision"])
-            or identity["git_revision"] == "0" * 40
-            or not isinstance(identity["version"], str)
-            or not 1 <= len(identity["version"]) <= 128
-            or not identity["version"].isprintable()
-            or not identity["version"].strip()
-            or identity["target"] != "windows-x64"):
-        raise CoreIntegrityError("Invalid frozen DLR build identity")
+    try:
+        build_identity.validate_build(identity)
+    except build_identity.BuildIdentityError as error:
+        raise CoreIntegrityError(str(error)) from None
 
 
 def validate_core_body(body):

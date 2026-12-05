@@ -1,0 +1,111 @@
+"""Build-identity and isolated committed-source staging regressions."""
+import ast
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import build_identity as bi
+from tools import prepare_frozen_source as prep
+
+IDENTITY = {"build_id": "1"*32, "version": "v4.0.7_e002-test",
+            "git_revision": "a"*40, "target": "windows-x64"}
+
+
+class BuildIdentityTests(unittest.TestCase):
+    def test_source_has_no_release_identity(self):
+        with patch.object(bi.sys, "frozen", False, create=True):
+            self.assertIsNone(bi.current_build_identity())
+
+    def test_frozen_missing_identity_rejected(self):
+        with patch.object(bi.sys, "frozen", True, create=True), \
+                patch.object(bi._frozen_build_identity, "IDENTITY", None):
+            with self.assertRaises(bi.BuildIdentityError):
+                bi.current_build_identity()
+
+    def test_frozen_identity_copied(self):
+        with patch.object(bi.sys, "frozen", True, create=True), \
+                patch.object(bi._frozen_build_identity, "IDENTITY", IDENTITY):
+            value = bi.current_build_identity()
+            self.assertEqual(value, IDENTITY)
+            self.assertIsNot(value, IDENTITY)
+
+    def test_frozen_invalid_identity_rejected(self):
+        with patch.object(bi.sys, "frozen", True, create=True), \
+                patch.object(bi._frozen_build_identity, "IDENTITY",
+                             dict(IDENTITY, target="linux-x64")):
+            with self.assertRaises(bi.BuildIdentityError):
+                bi.current_build_identity()
+
+
+class StagingTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.repo = self.root / "source"
+        self.repo.mkdir()
+        self.work = self.root / "work"
+        self.work.mkdir()
+        self.git("init", "-q")
+        for name in ("main.py", "build_identity.py", "core_integrity.py"):
+            (self.repo / name).write_bytes(b"# fixture\n")
+        (self.repo / prep.IDENTITY_MODULE).write_bytes(prep.PLACEHOLDER)
+        (self.repo / ".gitignore").write_bytes(b"ignored.txt\n")
+        self.git("add", ".")
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "-c", "commit.gpgsign=false", "commit", "-qm", "Fixture")
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-C", str(self.repo), *args],
+                                       stderr=subprocess.PIPE)
+
+    def prepare(self):
+        return prep.prepare_source(self.repo, self.work, IDENTITY["version"])
+
+    def test_committed_revision_and_embedded_identity_match(self):
+        (self.repo / "ignored.txt").write_bytes(b"never copied")
+        stage, value = self.prepare()
+        self.assertEqual(value["git_revision"], self.git("rev-parse", "HEAD").decode().strip())
+        self.assertEqual(json.loads((stage / "build-identity.json").read_bytes()), value)
+        module = ast.parse((stage / "source" / prep.IDENTITY_MODULE).read_text(encoding="utf-8"))
+        self.assertEqual(ast.literal_eval(module.body[0].value), value)
+        self.assertFalse((stage / "source" / "ignored.txt").exists())
+        self.assertFalse((stage / "source" / ".git").exists())
+        self.assertEqual((self.repo / prep.IDENTITY_MODULE).read_bytes(), prep.PLACEHOLDER)
+        self.assertFalse(self.git("status", "--porcelain").strip())
+
+    def test_same_revision_gets_distinct_build_ids(self):
+        first, a = self.prepare()
+        second, b = self.prepare()
+        self.assertNotEqual(first, second)
+        self.assertNotEqual(a["build_id"], b["build_id"])
+        self.assertEqual(a["git_revision"], b["git_revision"])
+
+    def test_dirty_source_rejected(self):
+        (self.repo / "main.py").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "not clean"):
+            self.prepare()
+        self.assertFalse(list(self.work.iterdir()))
+
+    def test_untracked_source_rejected(self):
+        (self.repo / "unexpected.py").write_bytes(b"untracked")
+        with self.assertRaisesRegex(ValueError, "not clean"):
+            self.prepare()
+
+    def test_staging_inside_checkout_rejected(self):
+        with self.assertRaisesRegex(ValueError, "outside"):
+            prep.prepare_source(self.repo, self.repo, IDENTITY["version"])
+
+    def test_existing_stage_never_reused(self):
+        stage, value = self.prepare()
+        with patch.object(prep.uuid, "uuid4", return_value=type("ID", (), {"hex": value["build_id"]})()):
+            with self.assertRaises(FileExistsError):
+                self.prepare()
+        self.assertTrue((stage / "source" / prep.IDENTITY_MODULE).is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -28,6 +28,22 @@ if "--stop" in sys.argv[1:]:
         sys.argv[1:], os.path.dirname(os.path.abspath(sys.argv[0]))
     ))
 
+# Read the compiled build identity before ordinary recorder initialization.
+# This diagnostic is read-only and does not attest to installed-file integrity.
+from build_identity import current_build_identity, BuildIdentityError
+
+try:
+    _frozen_identity = current_build_identity()
+except BuildIdentityError as error:
+    sys.exit("DLR build identity error: " + str(error))
+
+if "--build-identity" in sys.argv[1:]:
+    if sys.argv[1:] != ["--build-identity"] or _frozen_identity is None:
+        sys.exit("--build-identity requires a prepared frozen build and no other arguments.")
+    import json
+    print(json.dumps(_frozen_identity, sort_keys=True, ensure_ascii=True))
+    sys.exit(0)
+
 import builtins
 import subprocess
 import signal
