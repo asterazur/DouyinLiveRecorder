@@ -1,11 +1,13 @@
 """Build-identity and isolated committed-source staging regressions."""
 import ast
+import io
 import json
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
+import zipfile
 
 import build_identity as bi
 from tools import prepare_frozen_source as prep
@@ -50,6 +52,8 @@ class StagingTests(unittest.TestCase):
         self.work = self.root / "work"
         self.work.mkdir()
         self.git("init", "-q")
+        self.git("config", "core.autocrlf", "false")
+        self.git("config", "core.eol", "lf")
         for name in ("main.py", "build_identity.py", "core_integrity.py"):
             (self.repo / name).write_bytes(b"# fixture\n")
         (self.repo / prep.IDENTITY_MODULE).write_bytes(prep.PLACEHOLDER)
@@ -76,6 +80,38 @@ class StagingTests(unittest.TestCase):
         self.assertFalse((stage / "source" / ".git").exists())
         self.assertEqual((self.repo / prep.IDENTITY_MODULE).read_bytes(), prep.PLACEHOLDER)
         self.assertFalse(self.git("status", "--porcelain").strip())
+
+    def test_git_archive_crlf_placeholder_accepted(self):
+        self.git("config", "core.autocrlf", "true")
+        archive = self.git("archive", "--format=zip", "HEAD")
+        with zipfile.ZipFile(io.BytesIO(archive)) as reader:
+            self.assertEqual(reader.read(prep.IDENTITY_MODULE),
+                             prep.PLACEHOLDER.replace(b"\n", b"\r\n"))
+        stage, value = self.prepare()
+        module = ast.parse((stage / "source" / prep.IDENTITY_MODULE).read_text(encoding="utf-8"))
+        self.assertEqual(ast.literal_eval(module.body[0].value), value)
+        self.assertFalse(self.git("status", "--porcelain").strip())
+
+    def test_changed_archive_placeholder_rejected(self):
+        archive = self.git("archive", "--format=zip", "HEAD")
+        changed = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(archive)) as reader, \
+                zipfile.ZipFile(changed, "w") as writer:
+            for item in reader.infolist():
+                data = reader.read(item)
+                if item.filename == prep.IDENTITY_MODULE:
+                    data = data.replace(b"IDENTITY = None", b"IDENTITY = True")
+                writer.writestr(item, data)
+        original_git = prep._git
+
+        def fake_git(root, *args):
+            if args[0] == "archive":
+                return changed.getvalue()
+            return original_git(root, *args)
+
+        with patch.object(prep, "_git", side_effect=fake_git):
+            with self.assertRaisesRegex(ValueError, "Staged source identity placeholder differs"):
+                self.prepare()
 
     def test_same_revision_gets_distinct_build_ids(self):
         first, a = self.prepare()

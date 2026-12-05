@@ -73,7 +73,9 @@ def prepare_source(root, work_root, version):
         if not (source / name).is_file():
             raise ValueError("Required staged source missing: " + name)
     module = source / IDENTITY_MODULE
-    if module.read_bytes() != PLACEHOLDER:
+    # Git archive may apply checkout line-ending conversion (core.autocrlf
+    # or attributes). Accept only the exact LF or exact CRLF placeholder.
+    if module.read_bytes() not in (PLACEHOLDER, PLACEHOLDER.replace(b"\n", b"\r\n")):
         raise ValueError("Staged source identity placeholder differs")
     module.write_text("# Generated for this build only; do not commit.\nIDENTITY = "
                       + repr(identity) + "\n", encoding="utf-8")
