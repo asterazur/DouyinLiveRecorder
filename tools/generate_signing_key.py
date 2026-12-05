@@ -11,6 +11,7 @@ import getpass
 import json
 import os
 from pathlib import Path
+import secrets
 import sys
 import warnings
 
@@ -25,6 +26,7 @@ PROJECTS = {"dlr": "asterazur/DouyinLiveRecorder",
 PROTECTION = "PBKDF2WithHMAC-SHA512AndAES256-CBC"
 ITERATIONS = 600000
 MIN_PASSWORD = 20
+VAULT_PASSWORD_FILE = "passphrase.txt"
 
 
 def validate_destination(destination):
@@ -43,6 +45,18 @@ def validate_destination(destination):
         if os.path.lexists(ancestor / ".git"):
             raise ValueError("Key destination must be outside Git working trees")
     return target
+
+
+def validate_vault_destination(destination, vault_root):
+    root = Path(vault_root).resolve(strict=True)
+    if not root.is_dir():
+        raise ValueError("Vault root must be an existing mounted directory")
+    target = validate_destination(destination)
+    if target.parent != root:
+        raise ValueError("Key directory must be directly inside the selected vault root")
+    # Identity check is an accident guard, not proof of encryption.
+    info = root.stat()
+    return target, (info.st_dev, info.st_ino)
 
 
 def validate_password(password):
@@ -66,11 +80,18 @@ def _write_new(path, data):
         os.fsync(stream.fileno())
 
 
-def generate_key_pair(destination, *, project, purpose, password):
+def generate_key_pair(destination, *, project, purpose, password=None, vault_root=None):
     if project not in PROJECTS or purpose not in ("test", "production"):
         raise ValueError("Explicit supported project and purpose required")
-    target = validate_destination(destination)
-    secret = validate_password(password)
+    if vault_root is None:
+        target = validate_destination(destination)
+        secret = validate_password(password)
+    else:
+        if password is not None:
+            raise ValueError("Vault mode generates its own passphrase")
+        target, vault_identity = validate_vault_destination(destination, vault_root)
+        # 48 random bytes = 384 bits; unpadded URL-safe Base64 is 64 characters.
+        secret = secrets.token_urlsafe(48).encode("ascii")
     key = RSA.generate(3072, e=65537)
     public = key.public_key()
     fingerprint = sd.key_id(public)
@@ -99,10 +120,23 @@ def generate_key_pair(destination, *, project, purpose, password):
         "created_utc": datetime.now(timezone.utc).isoformat(),
     }
     # Recheck after potentially lengthy generation; mkdir is no-replace.
-    target = validate_destination(target)
+    if vault_root is None:
+        target = validate_destination(target)
+    else:
+        checked, identity = validate_vault_destination(destination, vault_root)
+        if checked != target or identity != vault_identity:
+            raise ValueError("Selected vault changed during key generation")
     target.mkdir(mode=0o700, exist_ok=False)
     # On error retain the new directory as incomplete evidence. Never retry
     # into it or overwrite. A complete public.json is written last.
+    if vault_root is not None:
+        # Store and check the credential before writing the encrypted key.
+        # Neither the credential nor private key may leave the mounted vault.
+        _write_new(target / VAULT_PASSWORD_FILE, secret + b"\n")
+        stored = (target / VAULT_PASSWORD_FILE).read_bytes()
+        if stored != secret + b"\n":
+            raise RuntimeError("Stored vault passphrase readback failed")
+        secret = stored[:-1]
     _write_new(target / "private.encrypted.pem", encrypted + b"\n")
     _write_new(target / "public.pem", public.export_key(format="PEM") + b"\n")
     if RSA.import_key((target / "private.encrypted.pem").read_bytes(),
@@ -120,9 +154,16 @@ def main():
     parser.add_argument("--project", required=True, choices=PROJECTS)
     parser.add_argument("--purpose", required=True, choices=("test", "production"))
     parser.add_argument("--destination", required=True, type=Path)
+    parser.add_argument("--vault-root", type=Path,
+                        help="Generate random passphrase in an explicitly mounted private vault")
     args = parser.parse_args()
     try:
-        target = validate_destination(args.destination)
+        if not sys.stdin.isatty():
+            raise ValueError("An interactive console is required")
+        if args.vault_root is None:
+            target = validate_destination(args.destination)
+        else:
+            target, _ = validate_vault_destination(args.destination, args.vault_root)
         print("Project:", PROJECTS[args.project])
         print("Purpose:", args.purpose)
         print("Destination:", target)
@@ -131,18 +172,25 @@ def main():
             phrase = "GENERATE " + args.project + " PRODUCTION KEY"
             if input("Type " + phrase + " to confirm: ") != phrase:
                 raise ValueError("Production key generation not confirmed")
-        if not sys.stdin.isatty():
-            raise ValueError("An interactive console is required for password entry")
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", getpass.GetPassWarning)
-            password = getpass.getpass("Private key passphrase (not echoed): ")
-            confirmation = getpass.getpass("Confirm passphrase: ")
-        if password != confirmation:
-            raise ValueError("Passphrases do not match")
-        del confirmation
-        metadata = generate_key_pair(target, project=args.project,
-                                     purpose=args.purpose, password=password)
-        del password
+        if args.vault_root is not None:
+            print("Vault mode: key AND generated passphrase will be stored together.")
+            print("Selected vault root:", args.vault_root.resolve(strict=True))
+            print("The utility cannot authenticate VeraCrypt or verify encryption.")
+            if input("Type VAULT MOUNTED to confirm encrypted storage: ") != "VAULT MOUNTED":
+                raise ValueError("Encrypted vault not confirmed")
+            metadata = generate_key_pair(target, project=args.project,
+                                         purpose=args.purpose, vault_root=args.vault_root)
+        else:
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", getpass.GetPassWarning)
+                password = getpass.getpass("Private key passphrase (not echoed): ")
+                confirmation = getpass.getpass("Confirm passphrase: ")
+            if password != confirmation:
+                raise ValueError("Passphrases do not match")
+            del confirmation
+            metadata = generate_key_pair(target, project=args.project,
+                                         purpose=args.purpose, password=password)
+            del password
         print("Encrypted private key and public key readback: PASS")
         print("Public key fingerprint:", metadata["key_id"])
         print("Share only public.pem / public.json when specifically needed.")
