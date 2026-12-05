@@ -87,6 +87,9 @@ class ShutdownControlServer:
         except Exception:
             listener.close()
             self._socket = None
+            # A descriptor may already have been published before thread
+            # startup failed. Remove only this instance's descriptor.
+            self._remove_descriptor()
             raise
 
     def _serve(self):
@@ -125,12 +128,15 @@ class ShutdownControlServer:
         self._closed.set()
         if self._socket is not None:
             self._socket.close()
-        if self._thread is not None:
+        if self._thread is not None and self._thread.ident is not None:
             self._thread.join(timeout=2.0)
+        self._remove_descriptor()
+
+    def _remove_descriptor(self):
         try:
             with open(self.path, "r", encoding="utf-8") as handle:
                 state = json.load(handle)
-            if state.get("instance_id") == self.instance_id:
+            if isinstance(state, dict) and state.get("instance_id") == self.instance_id:
                 os.unlink(self.path)
         except (OSError, ValueError, TypeError):
             pass

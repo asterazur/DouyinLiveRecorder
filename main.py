@@ -21,11 +21,12 @@ if os.name != "nt":
     )
 
 # Handle the external stop command before importing heavy recorder dependencies.
-from shutdown_control import ShutdownControlServer, shutdown_cli
+from shutdown_control import shutdown_cli
+from early_startup import application_root
 
 if "--stop" in sys.argv[1:]:
     sys.exit(shutdown_cli(
-        sys.argv[1:], os.path.dirname(os.path.abspath(sys.argv[0]))
+        sys.argv[1:], str(application_root())
     ))
 
 # Read the compiled build identity before ordinary recorder initialization.
@@ -44,10 +45,85 @@ if "--build-identity" in sys.argv[1:]:
     print(json.dumps(_frozen_identity, sort_keys=True, ensure_ascii=True))
     sys.exit(0)
 
-import builtins
-import subprocess
+# Establish lifetime ownership and authenticated control before any ordinary
+# recorder imports, recovery, downloads, runtime validation or worker startup.
+import atexit
 import signal
 import threading
+from early_startup import EarlyStartup, StartupError
+
+exit_recording = False
+_shutdown_requested = threading.Event()
+_shutdown_lock = threading.RLock()
+_shutdown_reason = None
+
+def request_graceful_shutdown(reason):
+    """Notify worker threads, then let the main thread coordinate shutdown."""
+    global exit_recording, _shutdown_reason
+    with _shutdown_lock:
+        if _shutdown_requested.is_set():
+            return
+        _shutdown_reason = reason
+        exit_recording = True
+        _shutdown_requested.set()
+
+
+def signal_handler(signum, _frame):
+    request_graceful_shutdown(
+        "signal_sigint" if signum == signal.SIGINT else "signal_sigterm"
+    )
+
+
+signal.signal(signal.SIGTERM, signal_handler)
+signal.signal(signal.SIGINT, signal_handler)
+
+
+try:
+    _startup = EarlyStartup(application_root(), request_graceful_shutdown).start()
+except (OSError, RuntimeError) as error:
+    sys.exit("DLR startup admission failed: " + str(error))
+
+# Keep the owner handle alive until the process exits, including abnormal
+# unwinding and daemon-worker teardown. Never unlink the persistent lock.
+atexit.register(_startup.close_control)
+script_path = str(_startup.root)
+
+from runtime_events import emit_runtime_event
+from archive_extract import ArchiveCancelled, ArchiveError
+
+
+def startup_exit(message, *, cancelled=False):
+    print(message)
+    emit_runtime_event(
+        "runtime_stopped" if cancelled else "runtime_startup_failed",
+        runtime_pid=os.getpid(), instance_id=_startup.control.instance_id,
+        reason=_shutdown_reason if cancelled else "startup_failed",
+        status="completed" if cancelled else "failed",
+        message=message)
+    sys.exit(0 if cancelled else 1)
+
+
+try:
+    if _shutdown_requested.is_set():
+        raise ArchiveCancelled("Startup cancelled")
+    _core_result = _startup.verify_core(
+        _frozen_identity, stop_event=_shutdown_requested,
+        on_progress=lambda snapshot: emit_runtime_event(
+            "runtime_startup_progress", runtime_pid=os.getpid(),
+            instance_id=_startup.control.instance_id, component="core",
+            scope="verification", **snapshot))
+    if _core_result is not None:
+        emit_runtime_event(
+            "runtime_core_verified", runtime_pid=os.getpid(),
+            instance_id=_startup.control.instance_id,
+            recovered=_core_result["recovered"])
+except ArchiveCancelled:
+    startup_exit("DLR startup cancelled.", cancelled=True)
+except (ArchiveError, OSError, StartupError) as error:
+    startup_exit("DLR core verification failed: " + str(error))
+
+import builtins
+import subprocess
 import time
 import datetime
 import re
@@ -82,6 +158,9 @@ from douyin_recording import (
     use_verified_douyin,
 )
 
+if _shutdown_requested.is_set():
+    startup_exit("DLR startup cancelled.", cancelled=True)
+
 version = "v4.0.7"
 platforms = ("\n国内站点：抖音|快手|虎牙|斗鱼|YY|B站|小红书|bigo|blued|网易CC|千度热播|猫耳FM|Look|TwitCasting|百度|微博|"
              "酷狗|花椒|流星|Acfun|畅聊|映客|音播|知乎|嗨秀|VV星球|17Live|浪Live|漂漂|六间房|乐嗨|花猫|淘宝|京东|咪咕|连接|来秀"
@@ -102,17 +181,12 @@ url_comments = []
 text_no_repeat_url = []
 create_var = locals()
 first_start = True
-exit_recording = False
-_shutdown_requested = threading.Event()
-_shutdown_lock = threading.Lock()
-_shutdown_reason = None
 need_update_line_list = []
 first_run = True
 not_record_list = []
 start_display_time = datetime.datetime.now()
 global_proxy = False
 recording_time_list = {}
-script_path = os.path.split(os.path.realpath(sys.argv[0]))[0]
 config_file = f'{script_path}/config/config.ini'
 url_config_file = f'{script_path}/config/URL_config.ini'
 backup_dir = f'{script_path}/backup_config'
@@ -129,25 +203,6 @@ clear_command = "cls" if os_type == 'nt' else "clear"
 color_obj = utils.Color()
 
 
-def request_graceful_shutdown(reason):
-    """Notify worker threads, then let the main thread coordinate shutdown."""
-    global exit_recording, _shutdown_reason
-    with _shutdown_lock:
-        if _shutdown_requested.is_set():
-            return
-        _shutdown_reason = reason
-        exit_recording = True
-        _shutdown_requested.set()
-
-
-def signal_handler(signum, _frame):
-    request_graceful_shutdown(
-        "signal_sigint" if signum == signal.SIGINT else "signal_sigterm"
-    )
-
-
-signal.signal(signal.SIGTERM, signal_handler)
-signal.signal(signal.SIGINT, signal_handler)
 
 
 def display_info() -> None:
@@ -2049,25 +2104,23 @@ if os_type == 'nt':
         node_selection = initialize_node_session(
             script_path, stop_event=_shutdown_requested)
     except ArchiveCancelled:
-        sys.exit(0)
+        startup_exit("DLR startup cancelled.", cancelled=True)
     except ArchiveError as error:
-        logger.error(f"Local Node startup failed: {error}")
-        sys.exit(1)
+        startup_exit(f"Local Node startup failed: {error}")
     if node_selection.runtime is None:
-        logger.error(f"Local Node runtime {node_selection.local_status}; "
+        startup_exit(f"Local Node runtime {node_selection.local_status}; "
                      "a compatible node/node.exe is required.")
-        sys.exit(1)
     logger.info(f"Local Node runtime validated: {node_selection.runtime.version}")
 
 try:
     if not check_ffmpeg_existence():
-        logger.error("缺少ffmpeg无法进行录制，程序退出")
-        sys.exit(1)
+        startup_exit("Local FFmpeg runtime is required.")
 except ArchiveCancelled:
-    sys.exit(0)
+    startup_exit("DLR startup cancelled.", cancelled=True)
 except ArchiveError as error:
-    logger.error(f"Local FFmpeg startup failed: {error}")
-    sys.exit(1)
+    startup_exit(f"Local FFmpeg startup failed: {error}")
+if _shutdown_requested.is_set():
+    startup_exit("DLR startup cancelled.", cancelled=True)
 os.makedirs(os.path.dirname(config_file), exist_ok=True)
 t3 = threading.Thread(target=backup_file_start, args=(), daemon=True)
 t3.start()
@@ -2126,16 +2179,9 @@ except URLError:
 except Exception as err:
     print("An unexpected error occurred:", err)
 
-# The local listener is instance-scoped: it accepts authenticated requests
-# only for this recorder's PID and this installation's control descriptor.
-_shutdown_control = ShutdownControlServer(
-    script_path, request_graceful_shutdown
-)
-try:
-    _shutdown_control.start()
-except (OSError, RuntimeError) as error:
-    logger.error(f"Local graceful shutdown control unavailable: {error}")
-    _shutdown_control = None
+if _shutdown_requested.is_set():
+    shutdown_node_session(timeout=15)
+    startup_exit("DLR startup cancelled.", cancelled=True)
 
 emit_runtime_event(
     "runtime_started",
@@ -2576,8 +2622,7 @@ while True:
 for monitored_url in list(running_list):
     clear_monitor_info(monitored_url)
 
-if _shutdown_control is not None:
-    _shutdown_control.close()
+_startup.close_control()
 
 emit_runtime_event(
     "runtime_stopped",

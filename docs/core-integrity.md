@@ -39,3 +39,28 @@ Regression: `python -m unittest discover -s tests -p "test_core_release.py" -v`.
 `core_recovery.ensure_core_reference(root, identity)` requires exclusive installation-root ownership (startup integration pending). A valid local reference is used offline; a mismatch of protected core bytes is fatal without online refresh. Missing or invalid signed reference may be recovered only from the proposed official release asset URL `https://github.com/asterazur/DouyinLiveRecorder/releases/download/dlr-core-<build_id>/DLR_CoreIntegrity.dat`. This tag/asset naming convention must be implemented in publication tooling; no asset currently exists. HTTPS certificate verification stays enabled, redirects are restricted to GitHub and listed GitHub asset hosts (max four), no automatic netrc/environment proxy credentials, no compression, bounded response size, connect/read timeouts and a best-effort 120-second elapsed deadline checked between operations. The latter is not a hard interruption of a blocked network call. No latest-build fallback, no private credentials, no retry loop. Proxy support for restricted networks is not yet integrated.
 
 A downloaded reference must match the pinned official signature, expected build identity AND complete installed core before local changes. Existing invalid regular files are moved intact to a unique recovery directory inside config; unsafe or unreadable paths are refused. Publish with the existing atomic write-through helper and verify again from disk. If publication fails after moving the damaged reference, the preserved copy remains and a later attempt can recover the missing reference. Caller owns the tree; no protection against concurrent adversarial modification. The signed reference is never generated from the installed bytes. No repair of program files is attempted. Regression: `python -m unittest discover -s tests -p "test_core_recovery.py" -v`. Disposable signatures and mocked HTTP; no production key, network or published asset required.
+
+
+### Early production admission
+
+Normal main.py now acquires the OS-held .dlr-runtime.lock in the canonical
+installation root before opening the authenticated control listener or
+verifying the frozen core. A second cooperating process refuses admission;
+a different root has an independent lock. The lock filename persists and
+the process retains its handle until exit. A stale filename is not evidence
+of a live recorder. Do not remove it. Source development remains separate:
+it acquires ownership but has no signed frozen identity. The frozen
+identity diagnostic and external stop client do not acquire ownership.
+Failure to establish control is a startup failure, not a degraded launch.
+
+Frozen core verification/recovery precedes ordinary recorder imports and
+runtime validation. Early stop is observed by the integrity progress
+callback and checked again before runtime readiness. Startup emits additive
+runtime_startup_progress, runtime_core_verified, and runtime_startup_failed
+events, or runtime_stopped on a cancelled startup. The existing GUI is not
+yet wired to consume the new progress/failure events. This stage does not
+yet replace the old separate Node/FFmpeg selection with the dependency
+coordinator, nor provide an interruptible interactive URL prompt or
+interrupt a blocking legacy proxy request immediately. The ownership lock
+coordinates cooperating processes; it is not protection against hostile
+filesystem modification or a legacy binary that ignores the lock.
