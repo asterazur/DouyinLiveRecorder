@@ -128,6 +128,38 @@ class StartupTests(unittest.TestCase):
         with self.assertRaises(StartupError):
             InstallationOwner(self.root).acquire()
 
+    def test_dependency_gate_requires_successful_core(self):
+        session = self.session().start()
+        with patch("dependency_startup.prepare_dependencies") as prepare:
+            with self.assertRaises(StartupError):
+                session.prepare_dependencies()
+            prepare.assert_not_called()
+
+    def test_dependencies_pass_stop_and_preserve_download_policy(self):
+        session = self.session().start()
+        session.verify_core(None)
+        with patch("dependency_startup.prepare_dependencies", return_value={"ready": True}) as prepare:
+            self.assertEqual(session.prepare_dependencies(stop_event=self.stop), {"ready": True})
+            self.assertIs(prepare.call_args.kwargs["stop_event"], self.stop)
+            self.assertTrue(prepare.call_args.kwargs["preserve_download_on_stop"])
+            self.assertIsNone(prepare.call_args.kwargs["extractor"])
+
+    def test_existing_extractor_selected_not_silently_ignored(self):
+        session = self.session().start()
+        session.verify_core(None)
+        path = self.root / "Tools" / "7zr" / "7zr.exe"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"fixture")
+        with patch("dependency_startup.prepare_dependencies") as prepare:
+            session.prepare_dependencies()
+            self.assertEqual(prepare.call_args.kwargs["extractor"], path)
+        path.unlink()
+        path.mkdir()
+        with patch("dependency_startup.prepare_dependencies") as prepare:
+            with self.assertRaises(StartupError):
+                session.prepare_dependencies()
+            prepare.assert_not_called()
+
     def test_main_admission_and_core_before_ordinary_imports(self):
         source = (PROJECT / "main.py").read_text(encoding="utf-8-sig")
         tree = ast.parse(source)
@@ -137,6 +169,8 @@ class StartupTests(unittest.TestCase):
         self.assertLess(source.index('if "--build-identity"'), source.index("EarlyStartup(application_root()"))
         self.assertLess(source.index("EarlyStartup(application_root()"), source.index("_startup.verify_core("))
         self.assertLess(source[:source.index("_startup.verify_core(")].count("\n") + 1, src_import)
+        self.assertLess(source.index("_startup.verify_core("), source.index("_startup.prepare_dependencies("))
+        self.assertLess(source[:source.index("_startup.prepare_dependencies(")].count("\n") + 1, src_import)
         self.assertEqual(source.count("EarlyStartup(application_root()"), 1)
         self.assertNotIn("_shutdown_control.start()", source)
 

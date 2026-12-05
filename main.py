@@ -122,6 +122,36 @@ except ArchiveCancelled:
 except (ArchiveError, OSError, StartupError) as error:
     startup_exit("DLR core verification failed: " + str(error))
 
+from dependency_startup import DependencyActionRequired
+from dependency_download import DownloadError, DownloadPaused
+
+try:
+    _dependency_runtimes = _startup.prepare_dependencies(
+        stop_event=_shutdown_requested,
+        on_progress=lambda component, scope, snapshot: emit_runtime_event(
+            "runtime_startup_progress", runtime_pid=os.getpid(),
+            instance_id=_startup.control.instance_id, component=component,
+            scope=scope, **snapshot),
+        on_backup=lambda component, path: emit_runtime_event(
+            "runtime_dependency_backup", runtime_pid=os.getpid(),
+            instance_id=_startup.control.instance_id, component=component,
+            backup_path=str(path)))
+except (ArchiveCancelled, DownloadPaused):
+    startup_exit("DLR startup cancelled or paused; verified download blocks retained.",
+                 cancelled=True)
+except DependencyActionRequired as error:
+    emit_runtime_event(
+        "runtime_dependency_action_required", runtime_pid=os.getpid(),
+        instance_id=_startup.control.instance_id,
+        component=error.assessment.component, status=error.assessment.status,
+        reason=error.assessment.reason)
+    startup_exit("DLR dependency requires explicit authorization: " + str(error))
+except (ArchiveError, DownloadError, OSError, StartupError) as error:
+    startup_exit("DLR dependency startup failed: " + str(error))
+
+if _shutdown_requested.is_set():
+    startup_exit("DLR startup cancelled.", cancelled=True)
+
 import builtins
 import subprocess
 import time
@@ -143,10 +173,6 @@ from src import utils
 from msg_push import (
     dingtalk, xizhi, tg_bot, send_email, bark, ntfy, pushplus
 )
-from ffmpeg_runtime import select_ffmpeg
-from dependency_install import InstallProgress
-if os.name != 'nt':
-    from ffmpeg_install import check_ffmpeg
 from runtime_events import emit_runtime_event
 from fast_retry import FastRetryWindow
 from archive_extract import ArchiveCancelled, ArchiveError
@@ -2055,41 +2081,6 @@ def backup_file_start() -> None:
             logger.error(f"备份配置文件失败, 错误信息: {e}")
 
 
-def check_ffmpeg_existence() -> bool:
-    global bundled_ffmpeg_executable, bundled_ffprobe_executable
-    if os_type == 'nt':
-        selection = select_ffmpeg(
-            script_path, progress=InstallProgress(cancel_event=_shutdown_requested))
-        if selection.runtime is None:
-            logger.error(f"Local FFmpeg runtime {selection.local_status}: "
-                         f"{selection.reason or 'ffmpeg/ffmpeg.exe and ffprobe.exe required'}")
-            return False
-        bundled_ffmpeg_executable = str(selection.runtime.ffmpeg)
-        bundled_ffprobe_executable = str(selection.runtime.ffprobe)
-        logger.info(f"Local FFmpeg/FFprobe runtime validated: {selection.runtime.version}")
-        return True
-
-    try:
-        result = subprocess.run(
-            [bundled_ffmpeg_executable, '-version'],
-            check=True, capture_output=True, text=True
-        )
-        lines = result.stdout.splitlines()
-        if lines:
-            print(lines[0])
-        if len(lines) > 1:
-            print(lines[1])
-        return True
-    except (subprocess.CalledProcessError, FileNotFoundError, OSError) as exc:
-        logger.error(f"FFmpeg startup check failed: {exc}")
-
-    # Keep upstream installer behavior for non-Windows platforms.
-    if os_type != 'nt' and check_ffmpeg():
-        time.sleep(1)
-        return True
-    return False
-
-
 # --------------------------初始化程序-------------------------------------
 print("-----------------------------------------------------")
 print("|                DouyinLiveRecorder                 |")
@@ -2099,26 +2090,22 @@ print(f"版本号: {version}")
 print("GitHub: https://github.com/ihmily/DouyinLiveRecorder")
 print(f'支持平台: {platforms}')
 print('.....................................................')
-if os_type == 'nt':
-    try:
-        node_selection = initialize_node_session(
-            script_path, stop_event=_shutdown_requested)
-    except ArchiveCancelled:
-        startup_exit("DLR startup cancelled.", cancelled=True)
-    except ArchiveError as error:
-        startup_exit(f"Local Node startup failed: {error}")
-    if node_selection.runtime is None:
-        startup_exit(f"Local Node runtime {node_selection.local_status}; "
-                     "a compatible node/node.exe is required.")
-    logger.info(f"Local Node runtime validated: {node_selection.runtime.version}")
-
+# Both dependency inventories and native compatibility have passed the
+# coordinator before ordinary recorder initialization. Bind these exact
+# local runtimes, not another discovery or installation path.
+_ffmpeg_runtime = _dependency_runtimes["ffmpeg"]
+bundled_ffmpeg_executable = str(_ffmpeg_runtime.ffmpeg)
+bundled_ffprobe_executable = str(_ffmpeg_runtime.ffprobe)
+logger.info(f"Local FFmpeg/FFprobe runtime validated: {_ffmpeg_runtime.version}")
 try:
-    if not check_ffmpeg_existence():
-        startup_exit("Local FFmpeg runtime is required.")
+    node_selection = initialize_node_session(
+        script_path, stop_event=_shutdown_requested,
+        validated_runtime=_dependency_runtimes["node"])
 except ArchiveCancelled:
     startup_exit("DLR startup cancelled.", cancelled=True)
 except ArchiveError as error:
-    startup_exit(f"Local FFmpeg startup failed: {error}")
+    startup_exit(f"Local Node startup failed: {error}")
+logger.info(f"Local Node runtime validated: {node_selection.runtime.version}")
 if _shutdown_requested.is_set():
     startup_exit("DLR startup cancelled.", cancelled=True)
 os.makedirs(os.path.dirname(config_file), exist_ok=True)

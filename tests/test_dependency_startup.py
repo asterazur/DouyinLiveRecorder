@@ -191,6 +191,21 @@ class WindowsCoordinatorTests(unittest.TestCase):
             n.assert_not_called()
 
     @unittest.skipUnless(os.name == "nt", "Windows startup coordination")
+    def test_lifetime_stop_pauses_download_without_cancel(self):
+        stop = threading.Event()
+        def install(*args, **kwargs):
+            stop.set()
+            with self.assertRaises(ArchiveCancelled):
+                kwargs["install_progress"].check()
+            kwargs["download_progress"].check()
+        with patch.object(ds.ffmpeg_archive, "install_pinned_dependency", side_effect=install), \
+                patch.object(ds.node_archive, "install_pinned_dependency") as node:
+            with self.assertRaises(DownloadPaused):
+                ds.prepare_dependencies(self.root, stop_event=stop,
+                                        preserve_download_on_stop=True)
+            node.assert_not_called()
+
+    @unittest.skipUnless(os.name == "nt", "Windows startup coordination")
     def test_approval_state_change_refused(self):
         dest = self.root / "ffmpeg"
         dest.mkdir()

@@ -162,16 +162,12 @@ class RuntimeTests(unittest.TestCase):
 class WiringTests(unittest.TestCase):
     def test_windows_startup_assigns_both_validated_paths(self):
         tree = ast.parse((ROOT / "main.py").read_text(encoding="utf-8-sig"))
-        func = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
-                    and n.name == "check_ffmpeg_existence")
-        guard = next(n for n in func.body if isinstance(n, ast.If))
-        self.assertEqual(ast.unparse(guard.test), "os_type == 'nt'")
-        body = ast.unparse(guard)
-        self.assertIn("select_ffmpeg(", body)
-        self.assertIn("bundled_ffmpeg_executable = str(selection.runtime.ffmpeg)", body)
-        self.assertIn("bundled_ffprobe_executable = str(selection.runtime.ffprobe)", body)
-        self.assertNotIn("check_ffmpeg()", body)
-        self.assertNotIn("subprocess.run(", body)
+        source = ast.unparse(tree)
+        self.assertIn('_startup.prepare_dependencies(', source)
+        self.assertIn("bundled_ffmpeg_executable = str(_ffmpeg_runtime.ffmpeg)", source)
+        self.assertIn("bundled_ffprobe_executable = str(_ffmpeg_runtime.ffprobe)", source)
+        self.assertNotIn("select_ffmpeg(", source)
+        self.assertNotIn("check_ffmpeg_existence(", source)
 
     def test_legacy_windows_installer_has_no_download(self):
         tree = ast.parse((ROOT / "ffmpeg_install.py").read_text(encoding="utf-8-sig"))

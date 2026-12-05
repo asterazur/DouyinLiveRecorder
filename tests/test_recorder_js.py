@@ -90,6 +90,22 @@ class BindingTests(unittest.TestCase):
                 js.initialize_node_session(self.root, stop_event=self.stop)
         self.assertIsNone(js._executor)
 
+    def test_coordinator_runtime_is_reused_without_probe(self):
+        with patch.object(js, "select_node") as select:
+            result = js.initialize_node_session(
+                self.root, stop_event=self.stop, validated_runtime=self.runtime)
+            self.assertEqual(result.runtime, self.runtime)
+            select.assert_not_called()
+
+    def test_coordinator_runtime_from_other_root_refused(self):
+        (self.root / "other").mkdir()
+        with patch.object(js, "select_node") as select:
+            with self.assertRaises(ArchiveError):
+                js.initialize_node_session(self.root / "other",
+                                           validated_runtime=self.runtime)
+            select.assert_not_called()
+        self.assertIsNone(js._executor)
+
     def test_non_windows_compile_unchanged(self):
         with patch.object(js, "_WINDOWS", False), patch.object(js.execjs, "compile", return_value=42) as run:
             self.assertIsNone(js.initialize_node_session(self.root))

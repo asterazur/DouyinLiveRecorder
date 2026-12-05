@@ -10,7 +10,8 @@ import subprocess
 
 import execjs
 from archive_extract import ArchiveCancelled, ArchiveError
-from node_runtime import select_node
+from node_runtime import select_node, NodeRuntime, NodeSelection
+from pathlib import Path
 from node_execution import NodeExecutor
 from node_execjs import LocalExecJS
 
@@ -28,7 +29,7 @@ class _StartupCancellation:
             raise ArchiveCancelled("Node startup cancelled")
 
 
-def initialize_node_session(recorder_root, *, stop_event=None):
+def initialize_node_session(recorder_root, *, stop_event=None, validated_runtime=None):
     """Call once from the main thread, before admitting room workers.
 
     Return the selection (including missing/invalid); do not install or
@@ -40,7 +41,17 @@ def initialize_node_session(recorder_root, *, stop_event=None):
     if _executor is not None:
         raise ArchiveError("Node session already initialized")
     cancellation = _StartupCancellation(stop_event)
-    selection = select_node(recorder_root, progress=cancellation)
+    cancellation.check()
+    if validated_runtime is None:
+        selection = select_node(recorder_root, progress=cancellation)
+    else:
+        # Trusted internal caller: coordinator already checked inventory and
+        # compatibility. Do not launch a duplicate native probe.
+        expected = Path(recorder_root).resolve(strict=True) / "node" / "node.exe"
+        if (not isinstance(validated_runtime, NodeRuntime)
+                or validated_runtime.executable != expected):
+            raise ArchiveError("Validated Node runtime does not belong to this installation")
+        selection = NodeSelection(validated_runtime, "valid")
     cancellation.check()
     if selection.runtime is not None:
         executor = NodeExecutor(selection.runtime, stop_event=stop_event)

@@ -28,3 +28,20 @@ including on pause, integrity error or invalid extractor. Production
 Tools path, alternate-source requests and early shutdown/progress controls
 remain to be integrated. Installer cache/staging cleanup warnings are
 currently handled by their existing infrastructure.
+
+
+### Production coordinator wiring
+
+The lifetime owner now calls prepare_dependencies after the frozen core
+gate (or explicit source-development gate) and before ordinary recorder
+imports. Both runtimes must be ready before binding. The Node binding
+reuses the coordinator's validated local runtime; FFmpeg/FFprobe use the
+returned absolute paths. Tools/7zr/7zr.exe is selected only when present
+with plain directory/file entries; the coordinator checks the pinned
+extractor before 7z installation. A genuinely absent tool allows ZIP.
+Normal lifetime stop pauses downloads and retains verified blocks; native
+installation and verification still observe cancellation. Additive startup
+progress and action-required events are emitted with the instance ID.
+The production authorization requester, manual enrollment and invalid
+manifest recovery are not yet integrated: unapproved actions fail closed.
+No GUI event reader or actual frozen smoke is supplied by this stage.

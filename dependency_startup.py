@@ -143,7 +143,8 @@ def _source(source, extractor, progress):
 
 def prepare_dependencies(root, *, authorize_repair=None, ffmpeg_source=None,
                          extractor=None, stop_event=None, pause_event=None,
-                         on_progress=None, on_backup=None):
+                         on_progress=None, on_backup=None,
+                         preserve_download_on_stop=False):
     """Ensure FFmpeg then Node, using only trusted pins and persisted baselines.
 
     authorize_repair(Assessment) must return the boolean True explicitly.
@@ -153,9 +154,17 @@ def prepare_dependencies(root, *, authorize_repair=None, ffmpeg_source=None,
     download/install/verification. on_backup(component, path) receives
     the actual preserved path. Download pause/cancel and all failures
     propagate; never report ready or switch mirrors after a failure.
+    preserve_download_on_stop maps lifetime stop to download pause (retain
+    verified blocks); installation and verification still observe cancellation.
     """
     if os.name != "nt":
         raise ArchiveError("Dependency startup is supported only on Windows")
+
+    class PauseOnStop:
+        def is_set(self):
+            return ((stop_event is not None and stop_event.is_set())
+                    or (pause_event is not None and pause_event.is_set()))
+
     root = Path(root).resolve(strict=True)
     if not root.is_dir():
         raise ArchiveError("Recorder root unavailable")
@@ -198,7 +207,9 @@ def prepare_dependencies(root, *, authorize_repair=None, ffmpeg_source=None,
             install = progress(name, "install")
             callback = None if on_progress is None else (
                 lambda snapshot, component=name: on_progress(component, "download", snapshot))
-            download = DownloadProgress(callback, pause_event=pause_event, cancel_event=stop_event)
+            download = DownloadProgress(
+                callback, pause_event=PauseOnStop() if preserve_download_on_stop else pause_event,
+                cancel_event=None if preserve_download_on_stop else stop_event)
             destination = root / name
             if name == "ffmpeg":
                 ffmpeg_archive.install_pinned_dependency(

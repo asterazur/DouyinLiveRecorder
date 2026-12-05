@@ -86,6 +86,7 @@ class EarlyStartup:
         self.owner = InstallationOwner(root)
         self.root = self.owner.root
         self.control = ShutdownControlServer(str(self.root), request_shutdown)
+        self._core_checked = False
 
     def start(self):
         self.owner.acquire()
@@ -105,9 +106,11 @@ class EarlyStartup:
     def verify_core(self, identity, *, stop_event=None, on_progress=None):
         if self.owner.handle is None:
             raise StartupError("Core verification requires installation ownership")
+        self._core_checked = False
         if identity is None:
             # Source development is not an authenticated frozen release.
             # main obtains identity from current_build_identity, not arguments.
+            self._core_checked = True
             return None
         from core_recovery import ensure_core_reference
         from dependency_install import InstallProgress
@@ -115,7 +118,30 @@ class EarlyStartup:
         progress.check()
         result = ensure_core_reference(self.root, identity, progress=progress)
         progress.check()
+        self._core_checked = True
         return result
+
+    def prepare_dependencies(self, *, stop_event=None, on_progress=None,
+                             on_backup=None, authorize_repair=None):
+        """Called only after the core gate; no runtime binding before success."""
+        if self.owner.handle is None or not self._core_checked:
+            raise StartupError("Dependencies require completed core gate and ownership")
+        from dependency_startup import prepare_dependencies
+        extractor = None
+        # A genuinely absent extractor permits ZIP. An unsafe or invalid
+        # existing entry must fail, rather than silently selecting ZIP.
+        for path in (self.root / "Tools", self.root / "Tools" / "7zr",
+                     self.root / "Tools" / "7zr" / "7zr.exe"):
+            try:
+                _plain(path, directory=path.name != "7zr.exe")
+            except FileNotFoundError:
+                break
+        else:
+            extractor = path
+        return prepare_dependencies(
+            self.root, extractor=extractor, stop_event=stop_event,
+            on_progress=on_progress, on_backup=on_backup,
+            authorize_repair=authorize_repair, preserve_download_on_stop=True)
 
     def close_control(self):
         self.control.close()
