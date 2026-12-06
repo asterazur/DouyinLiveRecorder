@@ -21,6 +21,7 @@ from ffmpeg_runtime import select_ffmpeg
 import node_archive
 import ffmpeg_archive
 import archive_7z
+from dependency_recovery import prepare_manifest, enroll_manual
 
 
 @dataclass(frozen=True)
@@ -144,12 +145,16 @@ def _source(source, extractor, progress):
 def prepare_dependencies(root, *, authorize_repair=None, ffmpeg_source=None,
                          extractor=None, stop_event=None, pause_event=None,
                          on_progress=None, on_backup=None,
-                         preserve_download_on_stop=False):
+                         preserve_download_on_stop=False,
+                         authorize_manual=None, authorize_manifest_recovery=None):
     """Ensure FFmpeg then Node, using only trusted pins and persisted baselines.
 
     authorize_repair(Assessment) must return the boolean True explicitly.
     Unregistered existing files may be preserved and replaced via the same
-    approval; manual enrollment is intentionally not implemented here.
+    approval, or explicitly authorized for manual execution and enrollment.
+    authorize_manual(Assessment) must return True before manual validation.
+    authorize_manifest_recovery(reason) must return True before preserving
+    an invalid manifest and discarding all of its untrusted records.
     on_progress(component, scope, snapshot) is observational; scopes are
     download/install/verification. on_backup(component, path) receives
     the actual preserved path. Download pause/cancel and all failures
@@ -177,18 +182,33 @@ def prepare_dependencies(root, *, authorize_repair=None, ffmpeg_source=None,
     initial = progress("ffmpeg", "verification")
     _check(initial)
     # Authenticate before doing anything destructive or downloading.
-    load_manifest(root)
+    if authorize_manifest_recovery is None:
+        load_manifest(root)
     lock_root = _safe_directory(root / ".dependency-locks")
     with _locked(lock_root / "startup"):
         _check(initial)
-        load_manifest(root)
         _safe_directory(root / "config")
+        preserved = prepare_manifest(
+            root, authorize_recovery=authorize_manifest_recovery, progress=initial)
+        if preserved is not None and on_backup is not None:
+            on_backup("manifest", preserved)
         ready = {}
         for name in ("ffmpeg", "node"):
             check = progress(name, "verification")
             assessment = assess_dependency(root, name, progress=check)
             if assessment.status == "ready":
                 ready[name] = assessment.runtime
+                continue
+
+            if (assessment.status == "unregistered" and authorize_manual is not None
+                    and authorize_manual(assessment) is True):
+                destination = root / name
+                with _destination_lock(destination), _publication_lock(destination):
+                    _check(check)
+                    if assess_dependency(root, name, progress=check) != assessment:
+                        raise ArchiveError("Dependency state changed; request fresh manual approval")
+                    select = select_ffmpeg if name == "ffmpeg" else select_node
+                    ready[name] = enroll_manual(root, name, select=select, progress=check)
                 continue
 
             if assessment.status != "missing":

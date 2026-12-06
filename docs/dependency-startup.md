@@ -45,3 +45,33 @@ progress and action-required events are emitted with the instance ID.
 The production authorization requester, manual enrollment and invalid
 manifest recovery are not yet integrated: unapproved actions fail closed.
 No GUI event reader or actual frozen smoke is supplied by this stage.
+
+
+### Explicit recovery policies
+
+The coordinator supports authorize_manual(Assessment) and
+authorize_manifest_recovery(reason), both requiring literal True.
+Manual enrollment is only for unregistered, unmarked dependencies, never
+a damaged or incomplete enrolled runtime. Approval is permission to
+execute the locally supplied runtime, not publisher authentication.
+Under destination/publication locks, full SHA-256 inventory before and
+after native compatibility validation must agree; the manifest transaction
+preserves other records and checks readback. A failed manual probe does
+not automatically trigger repair. No baseline is written before approval
+and validation. This is not a sandbox for untrusted binaries.
+
+A malformed regular manifest can be recovered only with explicit consent.
+The exact original is preserved in a unique config/DLR_Integrity.invalid-*
+directory, then all existing dependencies become unregistered until
+independently enrolled. A valid legacy core record is retired, with the
+original encrypted manifest copied to DLR_Integrity.legacy-* and the
+dependency records retained; no local core record authenticates DLR.
+A dependency record with a build reference is invalid for startup.
+Unsafe/inaccessible filesystem paths are refused, not treated as corruption.
+For an oversized corrupt reference, inspection reads a bounded prefix and
+compares file identity, size and mtime; preservation moves the entire file.
+These are cooperating-owner safeguards, not adversarial TOCTOU protection.
+
+The callbacks are forwarded by EarlyStartup but not yet bound to the
+production authenticated requester. Until then no user-dependent action
+is automatically approved in main.py.

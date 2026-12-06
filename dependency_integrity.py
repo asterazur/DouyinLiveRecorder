@@ -308,6 +308,8 @@ def verify_dependency_inventory(root, name, *, progress=None):
     if manifest is None or name not in manifest["components"]:
         raise ArchiveError("Dependency integrity baseline unavailable: " + name)
     record = manifest["components"][name]
+    if record["reference"] not in ("pinned_archive", "authorized_manual"):
+        raise ArchiveError("Unsupported dependency reference: " + name)
     require_inventory(record["inventory"], inventory_tree(destination, progress=progress))
     if publication_pending(destination):
         raise ArchiveError("Incomplete dependency publication requires repair")
