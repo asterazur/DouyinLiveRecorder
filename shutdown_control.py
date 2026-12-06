@@ -12,6 +12,7 @@ import secrets
 import socket
 import tempfile
 import threading
+import time
 
 PROTOCOL_VERSION = 1
 MAX_MESSAGE_BYTES = 4096
@@ -25,7 +26,12 @@ def descriptor_path(application_directory, pid):
 
 def _receive_line(connection):
     chunks = bytearray()
+    deadline = time.monotonic() + 2.0
     while len(chunks) < MAX_MESSAGE_BYTES:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ValueError("Control message deadline exceeded")
+        connection.settimeout(remaining)
         part = connection.recv(1)
         if not part:
             break
@@ -48,6 +54,7 @@ class ShutdownControlServer:
         self.instance_id = secrets.token_hex(16)
         self.token = secrets.token_hex(32)
         self.request_shutdown = request_shutdown
+        self.authorization = None
         self._closed = threading.Event()
         self._socket = None
         self._thread = None
@@ -112,15 +119,26 @@ class ShutdownControlServer:
                         and isinstance(request.get("token"), str)
                         and hmac.compare_digest(request["token"], self.token)
                     )
-                    if not authenticated or request.get("command") != "shutdown":
+                    if not authenticated:
                         _send_json(connection, {"status": "rejected"})
                         continue
-                    self.request_shutdown("external_request")
-                    _send_json(connection, {
+                    command = request.get("command")
+                    response = {
                         "status": "accepted",
                         "pid": self.pid,
                         "instance_id": self.instance_id,
-                    })
+                    }
+                    if command == "shutdown":
+                        self.request_shutdown("external_request")
+                    elif command == "dependency_status" and self.authorization is not None:
+                        response["pending"] = self.authorization.pending()
+                    elif command == "dependency_decision" and self.authorization is not None:
+                        if not self.authorization.decide(request.get("request_id"),
+                                                         request.get("decision")):
+                            response = {"status": "rejected"}
+                    else:
+                        response = {"status": "rejected"}
+                    _send_json(connection, response)
                 except (OSError, ValueError, TypeError, UnicodeError):
                     pass
 
@@ -142,8 +160,8 @@ class ShutdownControlServer:
             pass
 
 
-def request_shutdown(application_directory, pid):
-    """Ask ONE instance in this installation to stop, never kill it."""
+def _request(application_directory, pid, command, *, expected_instance=None, fields=None):
+    """Authenticate one local request using the target instance descriptor."""
     path = descriptor_path(application_directory, pid)
     with open(path, "r", encoding="utf-8") as handle:
         descriptor = json.load(handle)
@@ -159,13 +177,17 @@ def request_shutdown(application_directory, pid):
     ):
         raise ValueError("Invalid shutdown control descriptor")
 
+    if expected_instance is not None and descriptor["instance_id"] != expected_instance:
+        raise RuntimeError("Control descriptor belongs to a different instance")
     request = {
         "protocol_version": PROTOCOL_VERSION,
-        "command": "shutdown",
+        "command": command,
         "pid": int(pid),
         "instance_id": descriptor["instance_id"],
         "token": descriptor["token"],
     }
+    if fields is not None:
+        request.update(fields)
     with socket.create_connection(("127.0.0.1", descriptor["port"]), timeout=3.0) as connection:
         connection.settimeout(3.0)
         _send_json(connection, request)
@@ -176,8 +198,56 @@ def request_shutdown(application_directory, pid):
         or response.get("pid") != int(pid)
         or response.get("instance_id") != descriptor["instance_id"]
     ):
-        raise RuntimeError("Shutdown request rejected by recorder")
+        raise RuntimeError("Control request rejected by recorder")
     return response
+
+
+def request_shutdown(application_directory, pid):
+    """Ask ONE instance in this installation to stop, never kill it."""
+    return _request(application_directory, pid, "shutdown")
+
+
+def dependency_status(application_directory, pid):
+    return _request(application_directory, pid, "dependency_status")
+
+
+def dependency_decision(application_directory, pid, instance_id, request_id, decision):
+    if not isinstance(instance_id, str) or not instance_id:
+        raise ValueError("Expected instance ID required")
+    return _request(application_directory, pid, "dependency_decision",
+                    expected_instance=instance_id,
+                    fields={"request_id": request_id, "decision": decision})
+
+
+def dependency_cli(arguments, application_directory):
+    """Noninteractive client for a second terminal or automation/test harness."""
+    parser = argparse.ArgumentParser(description="Inspect or answer one DLR startup request")
+    modes = parser.add_mutually_exclusive_group(required=True)
+    modes.add_argument("--dependency-status", action="store_true")
+    modes.add_argument("--dependency-decision", action="store_true")
+    parser.add_argument("--pid", type=int, required=True)
+    parser.add_argument("--instance-id")
+    parser.add_argument("--request-id")
+    parser.add_argument("--decision", choices=("manual", "repair", "recover", "abort"))
+    options = parser.parse_args(arguments)
+    if options.pid <= 0:
+        parser.error("--pid must be positive")
+    try:
+        if options.dependency_status:
+            if any((options.instance_id, options.request_id, options.decision)):
+                parser.error("Status takes only --pid")
+            response = dependency_status(application_directory, options.pid)
+        else:
+            if not all((options.instance_id, options.request_id, options.decision)):
+                parser.error("Decision requires --instance-id, --request-id and --decision")
+            response = dependency_decision(
+                application_directory, options.pid, options.instance_id,
+                options.request_id, options.decision)
+    except (OSError, ValueError, RuntimeError) as error:
+        print("DLR dependency control failed: %s" % error)
+        return 1
+    print(json.dumps(response, ensure_ascii=True))
+    return 0
 
 
 def shutdown_cli(arguments, application_directory):

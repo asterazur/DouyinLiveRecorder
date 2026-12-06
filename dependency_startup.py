@@ -147,13 +147,16 @@ def prepare_dependencies(root, *, authorize_repair=None, ffmpeg_source=None,
                          extractor=None, stop_event=None, pause_event=None,
                          on_progress=None, on_backup=None,
                          preserve_download_on_stop=False,
-                         authorize_manual=None, authorize_manifest_recovery=None):
+                         authorize_manual=None, authorize_manifest_recovery=None,
+                         authorize_action=None):
     """Ensure FFmpeg then Node, using only trusted pins and persisted baselines.
 
     authorize_repair(Assessment) must return the boolean True explicitly.
     Unregistered existing files may be preserved and replaced via the same
     approval, or explicitly authorized for manual execution and enrollment.
     authorize_manual(Assessment) must return True before manual validation.
+    authorize_action(Assessment) optionally replaces both manual/repair
+    callbacks with one explicit manual/repair/abort choice.
     authorize_manifest_recovery(reason) must return True before preserving
     an invalid manifest and discarding all of its untrusted records.
     on_progress(component, scope, snapshot) is observational; scopes are
@@ -167,6 +170,8 @@ def prepare_dependencies(root, *, authorize_repair=None, ffmpeg_source=None,
     """
     if os.name != "nt":
         raise ArchiveError("Dependency startup is supported only on Windows")
+    if authorize_action is not None and (authorize_manual is not None or authorize_repair is not None):
+        raise ArchiveError("Conflicting dependency authorization policies")
 
     class PauseOnStop:
         def is_set(self):
@@ -204,8 +209,17 @@ def prepare_dependencies(root, *, authorize_repair=None, ffmpeg_source=None,
                 ready[name] = assessment.runtime
                 continue
 
-            if (assessment.status == "unregistered" and authorize_manual is not None
-                    and authorize_manual(assessment) is True):
+            action = None
+            if assessment.status != "missing" and authorize_action is not None:
+                action = authorize_action(assessment)
+                _check(check)
+                allowed = ("manual", "repair") if assessment.status == "unregistered" else ("repair",)
+                if action not in allowed:
+                    raise DependencyActionRequired(assessment)
+            if (assessment.status == "unregistered" and
+                    (action == "manual" or
+                     (authorize_action is None and authorize_manual is not None
+                      and authorize_manual(assessment) is True))):
                 destination = root / name
                 with _destination_lock(destination), _publication_lock(destination):
                     _check(check)
@@ -216,7 +230,7 @@ def prepare_dependencies(root, *, authorize_repair=None, ffmpeg_source=None,
                 continue
 
             if assessment.status != "missing":
-                if authorize_repair is None or authorize_repair(assessment) is not True:
+                if action != "repair" and (authorize_repair is None or authorize_repair(assessment) is not True):
                     raise DependencyActionRequired(assessment)
             _check(check)
             # Validate explicit source/extractor and prepare cache before

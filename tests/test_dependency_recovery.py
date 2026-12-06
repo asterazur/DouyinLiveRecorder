@@ -78,6 +78,37 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual(record["inventory"], di.inventory_tree(self.root / name))
         self.assertEqual(ds.prepare_dependencies(self.root), self.runtime)
 
+    def test_single_choice_manual_enrolls_both_components(self):
+        for name in ("ffmpeg", "node"):
+            self.make_manual(name)
+        calls = []
+        def choose(assessment):
+            calls.append(assessment.component)
+            return "manual"
+        self.assertEqual(ds.prepare_dependencies(self.root, authorize_action=choose), self.runtime)
+        self.assertEqual(calls, ["ffmpeg", "node"])
+
+    def test_single_choice_abort_preserves_original(self):
+        self.make_manual("ffmpeg")
+        with self.assertRaises(ds.DependencyActionRequired):
+            ds.prepare_dependencies(self.root, authorize_action=lambda _: "abort")
+        self.assertTrue(self.ffmpeg.is_dir())
+        self.assertIsNone(di.load_manifest(self.root))
+        self.select_ffmpeg.assert_not_called()
+
+    def test_single_choice_cannot_manually_rebaseline_marked(self):
+        di.begin_publication(self.ffmpeg)
+        self.make_manual("ffmpeg")
+        with self.assertRaises(ds.DependencyActionRequired):
+            ds.prepare_dependencies(self.root, authorize_action=lambda _: "manual")
+        self.select_ffmpeg.assert_not_called()
+        self.assertIsNone(di.load_manifest(self.root))
+
+    def test_conflicting_authorization_modes_refused(self):
+        with self.assertRaisesRegex(ArchiveError, "Conflicting"):
+            ds.prepare_dependencies(self.root, authorize_action=lambda _: "abort",
+                                    authorize_repair=lambda _: True)
+
     def test_manual_denied_never_executes(self):
         self.make_manual("ffmpeg")
         with self.assertRaises(ds.DependencyActionRequired):

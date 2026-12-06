@@ -21,13 +21,16 @@ if os.name != "nt":
     )
 
 # Handle the external stop command before importing heavy recorder dependencies.
-from shutdown_control import shutdown_cli
+from shutdown_control import shutdown_cli, dependency_cli
 from early_startup import application_root
 
 if "--stop" in sys.argv[1:]:
     sys.exit(shutdown_cli(
         sys.argv[1:], str(application_root())
     ))
+
+if "--dependency-status" in sys.argv[1:] or "--dependency-decision" in sys.argv[1:]:
+    sys.exit(dependency_cli(sys.argv[1:], str(application_root())))
 
 # Read the compiled build identity before ordinary recorder initialization.
 # This diagnostic is read-only and does not attest to installed-file integrity.
@@ -94,6 +97,7 @@ from archive_extract import ArchiveCancelled, ArchiveError
 
 def startup_exit(message, *, cancelled=False):
     print(message)
+    _startup.close_control()
     emit_runtime_event(
         "runtime_stopped" if cancelled else "runtime_startup_failed",
         runtime_pid=os.getpid(), instance_id=_startup.control.instance_id,
@@ -124,10 +128,33 @@ except (ArchiveError, OSError, StartupError) as error:
 
 from dependency_startup import DependencyActionRequired
 from dependency_download import DownloadError, DownloadPaused
+from startup_authorization import StartupAuthorization
+
+
+def announce_dependency_request(request):
+    emit_runtime_event(
+        "runtime_dependency_authorization_requested", runtime_pid=os.getpid(),
+        instance_id=_startup.control.instance_id, **request)
+    print("DLR dependency authorization required: " + request["component"]
+          + " (" + request["status"] + "). " + request["reason"], flush=True)
+    print("PID: %d; instance: %s; request: %s; choices: %s"
+          % (os.getpid(), _startup.control.instance_id, request["request_id"],
+             ", ".join(request["choices"])), flush=True)
+    print("Use DLR_UI (when supported) or --dependency-status / "
+          "--dependency-decision from a second terminal. "
+          "Manual approval permits execution of the supplied local binary.",
+          flush=True)
+
+
+_authorization = StartupAuthorization(
+    stop_event=_shutdown_requested, announce=announce_dependency_request)
+_startup.control.authorization = _authorization
 
 try:
     _dependency_runtimes = _startup.prepare_dependencies(
         stop_event=_shutdown_requested,
+        authorize_action=_authorization.choose_dependency,
+        authorize_manifest_recovery=_authorization.recover_manifest,
         on_progress=lambda component, scope, snapshot: emit_runtime_event(
             "runtime_startup_progress", runtime_pid=os.getpid(),
             instance_id=_startup.control.instance_id, component=component,
@@ -148,6 +175,8 @@ except DependencyActionRequired as error:
     startup_exit("DLR dependency requires explicit authorization: " + str(error))
 except (ArchiveError, DownloadError, OSError, StartupError) as error:
     startup_exit("DLR dependency startup failed: " + str(error))
+finally:
+    _startup.control.authorization = None
 
 if _shutdown_requested.is_set():
     startup_exit("DLR startup cancelled.", cancelled=True)

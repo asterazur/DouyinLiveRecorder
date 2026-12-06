@@ -108,3 +108,48 @@ The manifest reference is pinned_archive, with the canonical catalogue
 identity for those bytes, not a claim that the file was actually retrieved
 from that URL. This is distinct from authorized_manual enrollment of an
 already extracted, unregistered distribution. No new GUI controls yet.
+
+
+### Authenticated, single-use startup authorization
+
+The production recorder creates a single pending request for a dependency
+decision or invalid manifest recovery. Request IDs are random, unique to
+the operation and never persisted as approvals. The local control
+descriptor's existing protocol version 1, PID, instance ID and token
+authenticate the request. The following additive commands are supported:
+
+- dependency_status: returns accepted, pid, instance_id and pending
+  (null if no request, otherwise request_id, component, status, reason,
+  choices, timeout_seconds).
+- dependency_decision: requires request_id and decision in addition to
+  the ordinary authenticated request fields. Accepted acknowledges only
+  that the choice was recorded; it does not assert installation success.
+
+Unregistered dependencies offer manual, repair or abort. Manual permits
+execution of the supplied local distribution before enrollment; repair
+preserves the old directory and installs a pinned archive. Damaged or
+marked dependencies offer repair or abort only. Invalid regular manifest
+offers recover or abort. A single explicit choice is used, not two
+successive prompts. No request on missing or ready dependencies. Abort,
+invalid choices, timeout (300 seconds, a provisional Alpha1 default),
+shutdown and stale requests never implicitly approve another action.
+Shutdown remains available while approval is pending. The server bounds
+the complete incoming line read to two seconds to prevent an indefinitely
+slow client from holding the listener. As before this is a same-user
+cooperating local control channel, not a privilege/security boundary.
+
+The additive runtime_dependency_authorization_requested event includes
+the request fields, runtime_pid and instance_id, without token. GUI
+clients should check the live pending request before displaying or
+submitting a choice. Existing shutdown requests remain compatible.
+There is no GUI requester in this commit. From another terminal in the
+same recorder installation, use:
+
+    python main.py --dependency-status --pid <PID>
+    python main.py --dependency-decision --pid <PID> --instance-id <ID> --request-id <ID> --decision repair
+
+For a frozen distribution replace python main.py with the trusted
+DouyinLiveRecorder.exe. The status/decision clients never acquire runtime
+ownership or perform recovery themselves. No interactive stdin reader
+is added. The existing GUI may not yet handle a pending startup decision;
+its requester and readiness/watchdog integration are still required.
