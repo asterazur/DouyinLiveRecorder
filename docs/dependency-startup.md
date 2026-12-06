@@ -186,3 +186,25 @@ startup can use the retained copy without downloading. Explicit external
 user archives are not duplicated or deleted. No eviction or automatic
 deletion of retained archives is implemented. An unsafe archives directory
 is refused. The local archives directory and cache must not be packaged.
+
+
+### Archive-based integrity reconstruction
+
+The separate reconstruction mechanism takes a compiled catalogue source
+and its local archive. It requires lifetime/startup ownership and holds
+destination/publication locks. The local manifest must already be valid
+or absent; invalid-manifest preservation occurs separately. It copies and
+SHA-256 verifies the archive into a private reference stage, extracts
+using the production installer's layout rules, checks pinned key files
+and computes full SHA-256 inventory including directories. It does not
+execute reference-stage binaries. An unregistered, unmarked installed
+dependency may be enrolled only if the complete installed inventory
+matches this reference before native compatibility tests, and still
+matches afterward. Mismatch or compatibility failure returns no runtime
+and writes no baseline. Unsafe paths, bad archive, I/O errors and
+cancellation fail closed. Existing enrolled records are not overwritten.
+The manifest transaction retains other records and checks readback.
+Reference extraction uses temporary space approximately equal to the
+archive plus unpacked distribution; the original archive and installation
+are not replaced. This mechanism is not yet invoked automatically during
+startup; acquisition/automatic repair integration is the next stage.
