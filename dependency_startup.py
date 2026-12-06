@@ -22,6 +22,7 @@ import node_archive
 import ffmpeg_archive
 import archive_7z
 from dependency_recovery import prepare_manifest, enroll_manual
+from dependency_local_archive import read_archive_paths, identify_local_archive
 
 
 @dataclass(frozen=True)
@@ -161,6 +162,8 @@ def prepare_dependencies(root, *, authorize_repair=None, ffmpeg_source=None,
     propagate; never report ready or switch mirrors after a failure.
     preserve_download_on_stop maps lifetime stop to download pause (retain
     verified blocks); installation and verification still observe cancellation.
+    Optional config.ini local archive paths select the exact pinned local
+    installer instead of network acquisition; errors never fall back.
     """
     if os.name != "nt":
         raise ArchiveError("Dependency startup is supported only on Windows")
@@ -179,6 +182,7 @@ def prepare_dependencies(root, *, authorize_repair=None, ffmpeg_source=None,
             lambda snapshot: on_progress(name, scope, snapshot))
         return InstallProgress(callback, stop_event)
 
+    archive_paths = read_archive_paths(root)
     initial = progress("ffmpeg", "verification")
     _check(initial)
     # Authenticate before doing anything destructive or downloading.
@@ -217,8 +221,15 @@ def prepare_dependencies(root, *, authorize_repair=None, ffmpeg_source=None,
             _check(check)
             # Validate explicit source/extractor and prepare cache before
             # moving an existing dependency out of its normal location.
-            source = _source(ffmpeg_source, extractor, check) if name == "ffmpeg" else None
-            cache = _safe_directory(root / ".dependency-cache")
+            local = None
+            if archive_paths.get(name):
+                local, approved_source = identify_local_archive(
+                    root, name, archive_paths[name], progress=check)
+                source = _source(approved_source, extractor, check) if name == "ffmpeg" else None
+                cache = None
+            else:
+                source = _source(ffmpeg_source, extractor, check) if name == "ffmpeg" else None
+                cache = _safe_directory(root / ".dependency-cache")
             if assessment.status != "missing":
                 backup = _backup_existing(root, name, assessment, check)
                 if on_backup is not None:
@@ -231,7 +242,19 @@ def prepare_dependencies(root, *, authorize_repair=None, ffmpeg_source=None,
                 callback, pause_event=PauseOnStop() if preserve_download_on_stop else pause_event,
                 cancel_event=None if preserve_download_on_stop else stop_event)
             destination = root / name
-            if name == "ffmpeg":
+            if local is not None:
+                # The local archive stays owned by the user. Reuse existing
+                # private staging, pin validation and readback/enrollment.
+                with _destination_lock(destination):
+                    _check(install)
+                    if name == "ffmpeg":
+                        ffmpeg_archive.install_pinned_archive(
+                            local, source, destination, extractor=extractor,
+                            progress=install, enroll_manifest=True)
+                    else:
+                        node_archive.install_pinned_archive(
+                            local, destination, progress=install, enroll_manifest=True)
+            elif name == "ffmpeg":
                 ffmpeg_archive.install_pinned_dependency(
                     source, cache, destination, extractor=extractor,
                     download_progress=download, install_progress=install,

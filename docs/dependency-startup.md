@@ -75,3 +75,36 @@ These are cooperating-owner safeguards, not adversarial TOCTOU protection.
 The callbacks are forwarded by EarlyStartup but not yet bound to the
 production authenticated requester. Until then no user-dependent action
 is automatically approved in main.py.
+
+
+### User-supplied pinned archives (offline acquisition)
+
+In config/config.ini:
+
+    [Dependencies]
+    ffmpeg_archive = D:\Dependency archives\ffmpeg-9.1-essentials_build.7z
+    node_archive = D:\Dependency archives\node-v24.22.0-win-x64.zip
+
+Either value may be empty (automatic download for that dependency).
+Paths are literal, unquoted, and may contain spaces and percent signs.
+Relative paths are resolved against the installation root. Use an external
+directory or an ordinary subdirectory such as archives, not a ZIP or 7z
+directly in the signed core root (core policy rejects root archive files).
+Avoid managed node, ffmpeg, config, Tools, _internal, cache and lock trees.
+
+The exact pinned Gyan essentials ZIP or 7z and official Node ZIP are
+supported, regardless of filename. A local 7z needs the approved 7zr tool;
+a local ZIP uses ZIP extraction even when that tool is present. A configured
+missing, invalid, wrong-version or corrupt archive fails closed, without
+falling back to the network. A working registered runtime is reused without
+checking its configured archive. An existing damaged dependency still
+requires independent repair approval. The local archive is checked against
+compiled size/hash pins before any approved backup and again during private
+staging. Normal extraction, compatibility, publication/readback and local
+manifest enrollment apply. The original user archive is not consumed or
+deleted, and no downloader cache is needed for local acquisition.
+
+The manifest reference is pinned_archive, with the canonical catalogue
+identity for those bytes, not a claim that the file was actually retrieved
+from that URL. This is distinct from authorized_manual enrollment of an
+already extracted, unregistered distribution. No new GUI controls yet.
