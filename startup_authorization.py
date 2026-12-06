@@ -17,7 +17,7 @@ def manual_enrollment_arguments(arguments):
     """Manual enrollment is a per-launch request, never a saved approval."""
     parser = argparse.ArgumentParser(description="DouyinLiveRecorder startup")
     parser.add_argument("--manual-dependency", choices=("ffmpeg", "node"),
-                        action="append", default=[])
+                        nargs="+", action="extend", default=[])
     return frozenset(parser.parse_args(arguments).manual_dependency)
 
 

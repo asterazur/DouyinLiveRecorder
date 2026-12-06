@@ -242,3 +242,36 @@ not wait for decisions. An exceptional requester has no default timeout
 (timeout_seconds is null); it remains cancellable by authenticated stop.
 Finite timeout remains an optional API setting for tests or other callers.
 GUI controls and native integrated validation are still outstanding.
+
+
+### Verified replacement before directory swap
+
+This supersedes the earlier backup-before-installation procedure, for
+both automatic and explicitly approved replacement. The existing pinned
+installer first completes extraction, validation, publication/readback
+and enrollment in a private same-volume replacement root. The full
+recorder runtime compatibility probe and another inventory comparison
+must pass there. Only then is the verified distribution moved to
+ffmpeg_new or node_new (a numbered suffix is used if occupied). The
+candidate is read back against the trusted staged inventory, and the old
+component is reassessed before the last cancellation check.
+
+A persistent incomplete-publication marker is written before moving the
+old component to its unique timestamped backup. The candidate then moves
+to the normal component name. The new distribution is read back and
+enrolled in the real manifest; only successful enrollment clears the
+marker. Late cancellation does not interrupt this publication sequence.
+These are two separate renames, not an atomic exchange. If the second
+rename fails, restoration of the original name is attempted without
+overwriting anything; the marker remains. If the process crashes during
+the swap, a subsequent startup must verify/repair again. It never trusts
+a stale _new directory or deletes any previous backup. Preparation
+failure, including lack of temporary disk space, leaves the original at
+its original path. This does not make the old compromised runtime safe
+to execute. Temporary replacement roots and collision-safe candidates
+may survive an interruption; normal startup never adopts their contents.
+
+Manual enrollment accepts a space-separated list:
+    python main.py --manual-dependency ffmpeg node
+The single-component and repeated-option forms remain valid; unknown
+or empty selections are errors. No persistent authorization is created.

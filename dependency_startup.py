@@ -6,7 +6,6 @@ startup transactions. Do not call it from an already running recorder.
 The UI/control listener and core build validation are separate integration.
 """
 from dataclasses import dataclass
-from datetime import datetime
 import os
 from pathlib import Path
 
@@ -19,6 +18,7 @@ from dependency_integrity import (load_manifest, publication_pending,
 from dependency_sources import FFMPEG_SOURCES, NODE_SOURCE
 from dependency_archives import find_archive, retain_download
 from dependency_reconstruction import reconstruct_pinned_component
+from dependency_replacement import replace_dependency
 from node_runtime import select_node
 from ffmpeg_runtime import select_ffmpeg
 import node_archive
@@ -98,35 +98,12 @@ def _safe_directory(path):
     return path
 
 
-def _backup_existing(root, name, approved, progress):
-    """Move exactly one approved component; never delete or replace files."""
-    destination = root / name
-    if os.name != "nt":
-        raise ArchiveError("Dependency repair is supported only on Windows")
-    with _destination_lock(destination), _publication_lock(destination):
-        _check(progress)
-        # Reassess under ownership to avoid renaming an installation that
-        # was repaired while the requester was open.
-        current = assess_dependency(root, name, progress=progress)
-        if current.status != approved.status or current.reason != approved.reason:
-            raise ArchiveError("Dependency state changed; request fresh repair approval")
-        if not _entry_exists(destination):
-            raise ArchiveError("Approved dependency no longer exists")
-        stamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S%z")
-        for index in range(100):
-            suffix = "" if index == 0 else f"-{index:02d}"
-            backup = root / f"{name}.backup-{stamp}{suffix}"
-            if _entry_exists(backup):
-                continue
-            _check(progress)
-            try:
-                # On Windows rename is non-replacing. No recursive copy,
-                # delete, traversal or automatic rollback of this backup.
-                os.rename(destination, backup)
-            except OSError as error:
-                raise ArchiveError("Could not preserve dependency: " + str(error)) from None
-            return backup
-        raise ArchiveError("No unused timestamped dependency backup name")
+def _check_replacement(root, name, approved, progress):
+    """Reassess under ownership before preparing and before swapping."""
+    _check(progress)
+    current = assess_dependency(root, name, progress=progress)
+    if current.status != approved.status or current.reason != approved.reason:
+        raise ArchiveError("Dependency state changed; request fresh repair assessment")
 
 
 def _source(source, extractor, progress):
@@ -295,7 +272,7 @@ def prepare_dependencies(root, *, authorize_repair=None, ffmpeg_source=None,
                 callback, pause_event=PauseOnStop() if preserve_download_on_stop else pause_event,
                 cancel_event=None if preserve_download_on_stop else stop_event)
             destination = root / name
-            if automatic_recovery and assessment.status != "missing":
+            if assessment.status != "missing":
                 # Acquire independent trusted evidence BEFORE moving the
                 # existing component. The retained archive is the durable
                 # acquisition result; cache cleanup is safe once it exists.
@@ -310,20 +287,21 @@ def prepare_dependencies(root, *, authorize_repair=None, ffmpeg_source=None,
                 else:
                     approved_source = source if name == "ffmpeg" else NODE_SOURCE
                 _check(check)
-                if assessment.status == "unregistered":
+                if automatic_recovery and assessment.status == "unregistered":
                     reconstructed = reconstruct_pinned_component(
                         root, name, local, approved_source,
                         extractor=extractor, progress=check)
                     if reconstructed is not None:
                         ready[name] = reconstructed
                         continue
-                _report(check, "automatic_replacement_required", force=True)
-            if assessment.status != "missing":
-                backup = _backup_existing(root, name, assessment, check)
-                if on_backup is not None:
-                    on_backup(name, backup)
-            _check(check)
-            if local is not None:
+                _report(check, "replacement_required", force=True)
+                select = select_ffmpeg if name == "ffmpeg" else select_node
+                replace_dependency(
+                    root, name, local, approved_source, extractor=extractor,
+                    select=select,
+                    check_existing=lambda: _check_replacement(root, name, assessment, check),
+                    progress=install, on_backup=on_backup)
+            elif local is not None:
                 # The local archive stays owned by the user. Reuse existing
                 # private staging, pin validation and readback/enrollment.
                 with _destination_lock(destination):

@@ -334,10 +334,17 @@ def publication_pending(destination):
         return False
 
 
-def begin_publication(destination):
-    """Caller holds publication ownership and has confirmed destination absent."""
+def begin_publication(destination, *, replacing=False):
+    """Caller holds publication ownership.
+
+    Normal publication requires an absent destination. Replacement may
+    mark an existing plain directory only after its new candidate has
+    passed validation; the marker precedes both directory renames.
+    """
     destination = Path(destination)
-    if os.path.lexists(destination):
+    if replacing:
+        _regular(destination, directory=True)
+    elif os.path.lexists(destination):
         raise ArchiveError("Dependency destination already exists; not replaced")
     _write_atomic(publication_marker(destination), b"DLR incomplete publication v1\n")
 

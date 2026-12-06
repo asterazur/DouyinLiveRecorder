@@ -57,9 +57,18 @@ class AutomaticTests(unittest.TestCase):
     def fake_install(self, archive, source, destination, **kwargs):
         self.assertEqual(archive, self.archive)
         self.assertEqual(source, FFMPEG_SOURCES[2])
-        self.assertEqual(destination, self.ffmpeg)
+        self.assertEqual(destination.name, "ffmpeg")
+        self.assertNotEqual(destination.parent, self.root)
+        self.assertTrue(self.ffmpeg.is_dir())
         self.assertTrue(kwargs["enroll_manifest"])
-        self.enroll("ffmpeg")
+        di.begin_publication(destination)
+        destination.mkdir()
+        (destination / "ffmpeg.exe").write_bytes(b"replacement")
+        (destination / "ffprobe.exe").write_bytes(b"replacement")
+        di.enroll_pinned_component(destination, version=source.version,
+                                  source=source.download.source_id,
+                                  inventory=di.inventory_tree(destination))
+        di.finish_publication(destination)
 
     def prepare(self, **kwargs):
         kwargs.setdefault("authorize_action", lambda _: self.fail("unexpected requester"))
@@ -78,7 +87,7 @@ class AutomaticTests(unittest.TestCase):
         with patch.object(ds, "find_archive", return_value=(self.archive, FFMPEG_SOURCES[2])), \
                 patch.object(ds, "reconstruct_pinned_component",
                              return_value=self.runtime["ffmpeg"]) as reconstruct, \
-                patch.object(ds, "_backup_existing") as backup, \
+                patch.object(ds, "replace_dependency") as backup, \
                 patch.object(ds.ffmpeg_archive, "install_pinned_archive") as install:
             self.assertEqual(self.prepare(), self.runtime)
             reconstruct.assert_called_once()
@@ -123,7 +132,7 @@ class AutomaticTests(unittest.TestCase):
             order.append("compared")
             return None
         def install(*args, **kwargs):
-            self.assertFalse(self.ffmpeg.exists())
+            self.assertTrue(self.ffmpeg.is_dir())
             order.append("installed")
             self.fake_install(*args, **kwargs)
         with patch.object(ds, "find_archive", return_value=None), \
@@ -134,11 +143,24 @@ class AutomaticTests(unittest.TestCase):
             self.assertEqual(self.prepare(), self.runtime)
         self.assertEqual(order, ["acquired", "retained", "compared", "installed"])
 
+    def test_failed_preparation_keeps_original_and_manifest(self):
+        self.enroll("ffmpeg")
+        (self.ffmpeg / "ffmpeg.exe").write_bytes(b"damaged")
+        original = self.manifest.read_bytes()
+        with patch.object(ds, "find_archive", return_value=(self.archive, FFMPEG_SOURCES[2])), \
+                patch.object(ds.ffmpeg_archive, "install_pinned_archive",
+                             side_effect=ArchiveError("fixture")):
+            with self.assertRaisesRegex(ArchiveError, "fixture"):
+                self.prepare()
+        self.assertEqual((self.ffmpeg / "ffmpeg.exe").read_bytes(), b"damaged")
+        self.assertEqual(self.manifest.read_bytes(), original)
+        self.assertFalse(list(self.root.glob("ffmpeg.backup-*")))
+
     def test_paused_acquisition_preserves_original_location(self):
         self.create("ffmpeg")
         with patch.object(ds, "find_archive", return_value=None), \
                 patch.object(ds, "consume_verified", side_effect=DownloadPaused("fixture")), \
-                patch.object(ds, "_backup_existing") as backup:
+                patch.object(ds, "replace_dependency") as backup:
             with self.assertRaises(DownloadPaused):
                 self.prepare()
             backup.assert_not_called()
@@ -156,7 +178,7 @@ class AutomaticTests(unittest.TestCase):
             return self.archive, sources[0]
         with patch.object(ds, "find_archive", side_effect=find), \
                 patch.object(ds, "reconstruct_pinned_component", side_effect=reconstruct), \
-                patch.object(ds, "_backup_existing") as backup:
+                patch.object(ds, "replace_dependency") as backup:
             self.assertEqual(self.prepare(), self.runtime)
             backup.assert_not_called()
         self.assertEqual(calls, ["ffmpeg", "node"])

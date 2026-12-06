@@ -173,3 +173,10 @@ backup_config/
 /archives/
 /.dependency-cache/
 /.dependency-locks/
+
+# Local repair candidates and private replacement stages
+/.dependency-replacement-*/
+/ffmpeg_new*/
+/node_new*/
+/ffmpeg.backup-*/
+/node.backup-*/

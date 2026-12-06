@@ -165,6 +165,10 @@ class AuthorizationTests(unittest.TestCase):
         self.assertEqual(manual_enrollment_arguments([
             "--manual-dependency", "node", "--manual-dependency", "ffmpeg"]),
             frozenset({"node", "ffmpeg"}))
+        self.assertEqual(manual_enrollment_arguments([
+            "--manual-dependency", "ffmpeg", "node"]), frozenset({"node", "ffmpeg"}))
+        with self.assertRaises(SystemExit):
+            manual_enrollment_arguments(["--manual-dependency"])
         with self.assertRaises(SystemExit):
             manual_enrollment_arguments(["--manual-dependency", "all"])
 

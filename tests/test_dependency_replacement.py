@@ -1,0 +1,170 @@
+"""Verified replacement publication and interruption safeguards."""
+import os
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+from archive_extract import ArchiveError, ArchiveCancelled
+from dependency_install import InstallProgress
+from dependency_sources import FFMPEG_SOURCES, NODE_SOURCE
+from ffmpeg_runtime import FFmpegRuntime, FFmpegSelection
+from node_runtime import NodeRuntime, NodeSelection
+import dependency_integrity as di
+import dependency_replacement as dr
+
+
+@unittest.skipUnless(os.name == "nt", "Windows replacement publication")
+class ReplacementTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        (self.root / "config").mkdir()
+        self.archive = self.root / "fixture.zip"
+        self.archive.write_bytes(b"fixture")
+        self.name = "ffmpeg"
+        self.source = FFMPEG_SOURCES[2]
+        self.old = self.root / "ffmpeg"
+        self.old.mkdir()
+        (self.old / "ffmpeg.exe").write_bytes(b"old")
+        self.stop = threading.Event()
+        self.backups = []
+        self.probe = patch.object(dr.ffmpeg_archive, "install_pinned_archive",
+                                  side_effect=self.install)
+        self.installer = self.probe.start()
+        self.addCleanup(self.probe.stop)
+
+    def make_stage(self, destination, source):
+        self.assertTrue(self.old.is_dir())
+        self.assertEqual((self.old / (self.name + ".exe")).read_bytes(), b"old")
+        di.begin_publication(destination)
+        destination.mkdir()
+        (destination / (self.name + ".exe")).write_bytes(b"verified")
+        if self.name == "ffmpeg":
+            (destination / "ffprobe.exe").write_bytes(b"verified")
+        di.enroll_pinned_component(destination, version=source.version,
+                                  source=source.download.source_id,
+                                  inventory=di.inventory_tree(destination))
+        di.finish_publication(destination)
+
+    def install(self, archive, source, destination, **kwargs):
+        self.make_stage(destination, source)
+
+    def select(self, root, **kwargs):
+        self.assertNotEqual(root, self.root)
+        self.assertTrue(self.old.is_dir())
+        if self.name == "node":
+            return NodeSelection(NodeRuntime(root / "node/node.exe", "v24.22.0"), "valid")
+        return FFmpegSelection(FFmpegRuntime(root / "ffmpeg/ffmpeg.exe",
+                                             root / "ffmpeg/ffprobe.exe", "9.1"), "valid")
+
+    def replace(self, **kwargs):
+        kwargs.setdefault("select", self.select)
+        kwargs.setdefault("check_existing", lambda: None)
+        kwargs.setdefault("progress", InstallProgress(cancel_event=self.stop))
+        kwargs.setdefault("on_backup", lambda name, path: self.backups.append(path))
+        return dr.replace_dependency(self.root, self.name, self.archive, self.source, **kwargs)
+
+    def test_verified_swap_and_manifest(self):
+        backup = self.replace()
+        self.assertEqual((backup / "ffmpeg.exe").read_bytes(), b"old")
+        self.assertEqual((self.old / "ffmpeg.exe").read_bytes(), b"verified")
+        self.assertEqual(self.backups, [backup])
+        self.assertFalse((self.root / "ffmpeg_new").exists())
+        self.assertFalse(di.publication_pending(self.old))
+        self.assertEqual(di.verify_dependency_inventory(self.root, "ffmpeg")["reference"],
+                         "pinned_archive")
+
+    def test_node_uses_same_swap(self):
+        self.name = "node"
+        self.source = NODE_SOURCE
+        self.old = self.root / "node"
+        self.old.mkdir()
+        (self.old / "node.exe").write_bytes(b"old")
+        with patch.object(dr.node_archive, "install_pinned_archive",
+                          side_effect=lambda archive, dest, **kw: self.make_stage(dest, self.source)):
+            backup = self.replace()
+        self.assertEqual((backup / "node.exe").read_bytes(), b"old")
+        self.assertEqual((self.old / "node.exe").read_bytes(), b"verified")
+        self.assertFalse(di.publication_pending(self.old))
+
+    def test_stage_failure_leaves_old_and_no_marker(self):
+        self.installer.side_effect = ArchiveError("fixture")
+        with self.assertRaisesRegex(ArchiveError, "fixture"):
+            self.replace()
+        self.assertEqual((self.old / "ffmpeg.exe").read_bytes(), b"old")
+        self.assertFalse(di.publication_pending(self.old))
+        self.assertFalse(self.backups)
+
+    def test_full_probe_failure_leaves_old(self):
+        with self.assertRaisesRegex(ArchiveError, "compatibility"):
+            self.replace(select=lambda *a, **k: FFmpegSelection(None, "invalid"))
+        self.assertEqual((self.old / "ffmpeg.exe").read_bytes(), b"old")
+        self.assertFalse(di.publication_pending(self.old))
+
+    def test_existing_new_directory_not_overwritten(self):
+        stale = self.root / "ffmpeg_new"
+        stale.mkdir()
+        (stale / "keep").write_bytes(b"stale")
+        self.replace()
+        self.assertEqual((stale / "keep").read_bytes(), b"stale")
+        self.assertFalse((self.root / "ffmpeg_new-001").exists())
+
+    def test_cancel_before_swap_preserves_original(self):
+        def progress(snapshot):
+            if snapshot["phase"] == "replacement_verified":
+                self.stop.set()
+        with self.assertRaises(ArchiveCancelled):
+            self.replace(progress=InstallProgress(progress, self.stop))
+        self.assertEqual((self.old / "ffmpeg.exe").read_bytes(), b"old")
+        self.assertFalse(di.publication_pending(self.old))
+        self.assertTrue((self.root / "ffmpeg_new").is_dir())
+
+    def test_late_cancel_finishes_readback(self):
+        def progress(snapshot):
+            if snapshot["phase"] == "swapping_replacement":
+                self.stop.set()
+        backup = self.replace(progress=InstallProgress(progress, self.stop))
+        self.assertTrue(self.stop.is_set())
+        self.assertTrue(backup.is_dir())
+        self.assertFalse(di.publication_pending(self.old))
+        di.verify_dependency_inventory(self.root, "ffmpeg")
+
+    def test_second_rename_failure_restores_old_and_retains_marker(self):
+        real = dr.publish_new
+        def publish(base, destination):
+            if base.name == "ffmpeg_new":
+                raise ArchiveError("second rename fixture")
+            return real(base, destination)
+        with patch.object(dr, "publish_new", side_effect=publish):
+            with self.assertRaisesRegex(ArchiveError, "second rename"):
+                self.replace()
+        self.assertEqual((self.old / "ffmpeg.exe").read_bytes(), b"old")
+        self.assertTrue((self.root / "ffmpeg_new").is_dir())
+        self.assertTrue(di.publication_pending(self.old))
+        self.assertIsNone(di.load_manifest(self.root))
+
+    def test_post_swap_enrollment_failure_preserves_both(self):
+        with patch.object(dr, "enroll_pinned_component", side_effect=ArchiveError("fixture")):
+            with self.assertRaisesRegex(ArchiveError, "fixture"):
+                self.replace()
+        self.assertEqual((self.old / "ffmpeg.exe").read_bytes(), b"verified")
+        self.assertTrue(di.publication_pending(self.old))
+        self.assertEqual((self.backups[0] / "ffmpeg.exe").read_bytes(), b"old")
+
+    def test_state_change_before_swap_leaves_old(self):
+        calls = []
+        def check():
+            calls.append(True)
+            if len(calls) == 2:
+                raise ArchiveError("changed fixture")
+        with self.assertRaisesRegex(ArchiveError, "changed"):
+            self.replace(check_existing=check)
+        self.assertEqual((self.old / "ffmpeg.exe").read_bytes(), b"old")
+        self.assertFalse(di.publication_pending(self.old))
+
+
+if __name__ == "__main__":
+    unittest.main()

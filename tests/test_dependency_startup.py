@@ -113,6 +113,19 @@ class WindowsCoordinatorTests(unittest.TestCase):
         self.assertEqual(destination, self.root / "ffmpeg")
         self.enroll("ffmpeg")
 
+    def fake_local_replacement(self, archive, source, destination, **kwargs):
+        self.assertTrue((self.root / "ffmpeg").is_dir())
+        self.assertNotEqual(destination.parent, self.root)
+        self.assertTrue(kwargs["enroll_manifest"])
+        di.begin_publication(destination)
+        destination.mkdir()
+        (destination / "ffmpeg.exe").write_bytes(b"new")
+        (destination / "ffprobe.exe").write_bytes(b"new")
+        di.enroll_pinned_component(destination, version=source.version,
+                                  source=source.download.source_id,
+                                  inventory=di.inventory_tree(destination))
+        di.finish_publication(destination)
+
     def fake_node(self, cache, destination, **kwargs):
         self.assertTrue(kwargs["enroll_manifest"])
         self.assertTrue(kwargs["retain_archive"])
@@ -155,8 +168,9 @@ class WindowsCoordinatorTests(unittest.TestCase):
         (self.root / "ffmpeg/ffmpeg.exe").write_bytes(b"changed")
         node_record = di.load_manifest(self.root)["components"]["node"]
         backups = []
-        with patch.object(ds.ffmpeg_archive, "install_pinned_dependency",
-                          side_effect=self.fake_ffmpeg) as f, \
+        with patch.object(ds, "find_archive", return_value=(self.root / "fixture.zip", FFMPEG_SOURCES[2])), \
+                patch.object(ds.ffmpeg_archive, "install_pinned_archive",
+                             side_effect=self.fake_local_replacement) as f, \
                 patch.object(ds.node_archive, "install_pinned_dependency") as n:
             result = ds.prepare_dependencies(self.root, authorize_repair=lambda _: True,
                                              on_backup=lambda name, path: backups.append((name, path)))
@@ -169,18 +183,19 @@ class WindowsCoordinatorTests(unittest.TestCase):
         self.assertEqual(di.load_manifest(self.root)["components"]["node"], node_record)
 
     @unittest.skipUnless(os.name == "nt", "Windows startup coordination")
-    def test_repair_failure_preserves_backup_and_stops_before_node(self):
+    def test_repair_failure_preserves_original_and_stops_before_node(self):
         self.enroll("ffmpeg")
         (self.root / "ffmpeg/ffmpeg.exe").write_bytes(b"changed")
-        with patch.object(ds.ffmpeg_archive, "install_pinned_dependency",
-                          side_effect=IntegrityError("test")) as f, \
+        with patch.object(ds, "find_archive", return_value=(self.root / "fixture.zip", FFMPEG_SOURCES[2])), \
+                patch.object(ds.ffmpeg_archive, "install_pinned_archive",
+                             side_effect=IntegrityError("test")) as f, \
                 patch.object(ds.node_archive, "install_pinned_dependency") as n:
             with self.assertRaises(IntegrityError):
                 ds.prepare_dependencies(self.root, authorize_repair=lambda _: True)
             f.assert_called_once()
             n.assert_not_called()
-        self.assertFalse((self.root / "ffmpeg").exists())
-        self.assertEqual(len(list(self.root.glob("ffmpeg.backup-*"))), 1)
+        self.assertEqual((self.root / "ffmpeg/ffmpeg.exe").read_bytes(), b"changed")
+        self.assertFalse(list(self.root.glob("ffmpeg.backup-*")))
 
     @unittest.skipUnless(os.name == "nt", "Windows startup coordination")
     def test_paused_download_does_not_switch_source_or_continue(self):
@@ -215,7 +230,8 @@ class WindowsCoordinatorTests(unittest.TestCase):
             dest.rmdir()
             self.enroll("ffmpeg")
             return True
-        with patch.object(ds.ffmpeg_archive, "install_pinned_dependency") as f:
+        with patch.object(ds, "find_archive", return_value=(self.root / "fixture.zip", FFMPEG_SOURCES[2])), \
+                patch.object(ds.ffmpeg_archive, "install_pinned_archive") as f:
             with self.assertRaisesRegex(ArchiveError, "state changed"):
                 ds.prepare_dependencies(self.root, authorize_repair=approve)
             f.assert_not_called()
