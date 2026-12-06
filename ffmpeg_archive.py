@@ -410,7 +410,8 @@ def install_pinned_archive(archive, source, destination, *, extractor=None,
 
 def install_pinned_dependency(source, cache_root, destination, *, extractor=None,
                               download_progress=None, install_progress=None,
-                              restart=False, enroll_manifest=False):
+                              restart=False, enroll_manifest=False,
+                              retain_archive=False):
     """Coordinate one explicit catalogue source; no automatic fallback.
 
     Download cancellation follows downloader policy. After acquisition,
@@ -432,7 +433,7 @@ def install_pinned_dependency(source, cache_root, destination, *, extractor=None
             progress=install_progress, cleanup_warnings=warnings,
             enroll_manifest=enroll_manifest),
         download_progress=download_progress, install_progress=install_progress,
-        restart=restart)
+        restart=restart, retain_archive=retain_archive)
 
 
 def install_from_https(url, expected_sha256, destination, *, allowed_hosts,

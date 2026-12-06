@@ -275,7 +275,8 @@ class CoordinatedInstall:
 
 
 def install_cached(spec, cache_root, destination, install, *,
-                   download_progress=None, install_progress=None, restart=False):
+                   download_progress=None, install_progress=None, restart=False,
+                   retain_archive=False):
     """Trusted local roots; one lock per destination and per asset/source.
 
     Always acquire the destination lock first, then the source cache lock.
@@ -314,9 +315,15 @@ def install_cached(spec, cache_root, destination, install, *,
         if os.path.lexists(destination):
             raise ArchiveError("Dependency destination already exists; not replaced")
         warnings = []
+        def consume(archive):
+            if retain_archive:
+                from dependency_archives import retain_download
+                retain_download(destination.parent, spec, archive,
+                                progress=install_progress)
+            return install(archive, destination, warnings)
+
         consumed = consume_verified(
-            spec, cache_root / spec.source_id,
-            lambda archive: install(archive, destination, warnings),
+            spec, cache_root / spec.source_id, consume,
             progress=download_progress, restart=restart)
         return CoordinatedInstall(consumed.result, consumed.cache_cleanup_pending,
                                   "staging" in warnings)

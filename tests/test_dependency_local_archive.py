@@ -43,7 +43,8 @@ class LocalArchiveTests(unittest.TestCase):
         self.node_source = pin(NODE_SOURCE, self.nodezip)
         for mod, name, value in ((la, "FFMPEG_SOURCES", (self.seven_source, self.zip_source)),
                                  (ds, "FFMPEG_SOURCES", (self.seven_source, self.zip_source)),
-                                 (la, "NODE_SOURCE", self.node_source)):
+                                 (la, "NODE_SOURCE", self.node_source),
+                                 (ds, "NODE_SOURCE", self.node_source)):
             p = patch.object(mod, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -144,6 +145,33 @@ class LocalArchiveTests(unittest.TestCase):
             dn.assert_not_called()
         self.assertFalse((self.root / ".dependency-cache").exists())
         self.assertEqual([p.read_bytes() for p in (self.ffzip, self.nodezip)], originals)
+
+    @unittest.skipUnless(os.name == "nt", "Windows startup")
+    def test_retained_archives_used_before_network(self):
+        folder = self.root / "archives"
+        folder.mkdir()
+        ff = folder / "renamed ffmpeg"
+        node = folder / "renamed node"
+        ff.write_bytes(self.ffzip.read_bytes())
+        node.write_bytes(self.nodezip.read_bytes())
+        ff_runtime = FFmpegRuntime(self.root / "ffmpeg/ffmpeg.exe",
+                                    self.root / "ffmpeg/ffprobe.exe", "9.1")
+        node_runtime = NodeRuntime(self.root / "node/node.exe", "v24.22.0")
+        with patch.object(ds, "select_ffmpeg", return_value=FFmpegSelection(ff_runtime, "valid")), \
+                patch.object(ds, "select_node", return_value=NodeSelection(node_runtime, "valid")), \
+                patch.object(ds.ffmpeg_archive, "install_pinned_archive",
+                             side_effect=lambda *a, **k: self.fake_install("ffmpeg")) as f, \
+                patch.object(ds.node_archive, "install_pinned_archive",
+                             side_effect=lambda *a, **k: self.fake_install("node")) as n, \
+                patch.object(ds.ffmpeg_archive, "install_pinned_dependency") as df, \
+                patch.object(ds.node_archive, "install_pinned_dependency") as dn:
+            self.assertEqual(ds.prepare_dependencies(self.root),
+                             {"ffmpeg": ff_runtime, "node": node_runtime})
+            self.assertEqual(f.call_args.args[0], ff)
+            self.assertEqual(n.call_args.args[0], node)
+            df.assert_not_called()
+            dn.assert_not_called()
+        self.assertFalse((self.root / ".dependency-cache").exists())
 
     @unittest.skipUnless(os.name == "nt", "Windows startup")
     def test_bad_local_archive_never_downloads_or_backs_up_existing(self):

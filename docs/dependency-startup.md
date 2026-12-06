@@ -153,3 +153,36 @@ DouyinLiveRecorder.exe. The status/decision clients never acquire runtime
 ownership or perform recovery themselves. No interactive stdin reader
 is added. The existing GUI may not yet handle a pending startup decision;
 its requester and readiness/watchdog integration are still required.
+
+
+### Alpha1 consensus and retained archives (first implementation stage)
+
+The agreed production direction is automatic dependency installation,
+repair and manifest reconstruction from independently pinned evidence.
+Unregistered distributions are to be replaced automatically unless the
+user specifically requests manual enrollment. DLR_UI core repair of DLR
+requires user confirmation; DLR may not run under DLR_UI until verified,
+and repair is offered at each startup. The automatic policy changes and
+archive-based reconstruction are separate forthcoming implementation
+stages. Existing authorization callbacks are deliberately unchanged here.
+
+Acquisition order when a component needs installation: explicit configured
+archive, matching file in the flat archives directory, persistent verified
+download cache, then pinned network acquisition. The archive scan matches
+size and SHA-256, not filename; unrelated or invalid files are not used
+or deleted. Only compatible catalogue formats are considered (7z requires
+an available extractor). An invalid explicitly configured path still
+fails rather than silently switching sources. Ready dependencies do not
+need any archives or cache access.
+
+Downloaded bytes are copied into archives under destination/cache/archive
+ownership before installation. The copy is hashed, fsynced, verified and
+published by no-replace rename, then read back. Existing matching files
+are reused; collisions are preserved, and a distinct pinned-hash-suffixed
+filename is used. Cache cleanup remains conditional on successful install.
+If retention fails, startup fails and the verified cache remains for retry.
+If install fails after retention, both copies can be available. The next
+startup can use the retained copy without downloading. Explicit external
+user archives are not duplicated or deleted. No eviction or automatic
+deletion of retained archives is implemented. An unsafe archives directory
+is refused. The local archives directory and cache must not be packaged.

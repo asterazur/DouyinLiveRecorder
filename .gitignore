@@ -168,3 +168,8 @@ backup_config/
 
 # Persistent local recorder ownership lock (never package or unlink in use)
 .dlr-runtime.lock
+
+# Local dependency archives and resumable download state (never package)
+/archives/
+/.dependency-cache/
+/.dependency-locks/

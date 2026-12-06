@@ -15,7 +15,8 @@ from dependency_download import DownloadProgress, DownloadError, _check_path, _l
 from dependency_install import InstallProgress, _destination_lock, _publication_lock, verify_file
 from dependency_integrity import (load_manifest, publication_pending,
                                   verify_dependency_inventory)
-from dependency_sources import FFMPEG_SOURCES
+from dependency_sources import FFMPEG_SOURCES, NODE_SOURCE
+from dependency_archives import find_archive
 from node_runtime import select_node
 from ffmpeg_runtime import select_ffmpeg
 import node_archive
@@ -242,8 +243,20 @@ def prepare_dependencies(root, *, authorize_repair=None, ffmpeg_source=None,
                 source = _source(approved_source, extractor, check) if name == "ffmpeg" else None
                 cache = None
             else:
-                source = _source(ffmpeg_source, extractor, check) if name == "ffmpeg" else None
-                cache = _safe_directory(root / ".dependency-cache")
+                if name == "ffmpeg":
+                    candidates = tuple(s for s in FFMPEG_SOURCES
+                                       if (ffmpeg_source is None or s == ffmpeg_source)
+                                       and (s.archive_format != "7z" or extractor is not None))
+                else:
+                    candidates = (NODE_SOURCE,)
+                retained = find_archive(root, candidates, progress=check)
+                if retained is not None:
+                    local, approved_source = retained
+                    source = _source(approved_source, extractor, check) if name == "ffmpeg" else None
+                    cache = None
+                else:
+                    source = _source(ffmpeg_source, extractor, check) if name == "ffmpeg" else None
+                    cache = _safe_directory(root / ".dependency-cache")
             if assessment.status != "missing":
                 backup = _backup_existing(root, name, assessment, check)
                 if on_backup is not None:
@@ -272,11 +285,11 @@ def prepare_dependencies(root, *, authorize_repair=None, ffmpeg_source=None,
                 ffmpeg_archive.install_pinned_dependency(
                     source, cache, destination, extractor=extractor,
                     download_progress=download, install_progress=install,
-                    enroll_manifest=True)
+                    enroll_manifest=True, retain_archive=True)
             else:
                 node_archive.install_pinned_dependency(
                     cache, destination, download_progress=download,
-                    install_progress=install, enroll_manifest=True)
+                    install_progress=install, enroll_manifest=True, retain_archive=True)
             _check(check)
             assessment = assess_dependency(root, name, progress=check)
             if assessment.status != "ready":

@@ -253,7 +253,8 @@ def install_pinned_archive(archive, destination, *, progress=None,
 
 def install_pinned_dependency(cache_root, destination, *,
                               download_progress=None, install_progress=None,
-                              restart=False, enroll_manifest=False):
+                              restart=False, enroll_manifest=False,
+                              retain_archive=False):
     """Consume only the official pinned source under both ownership locks."""
     if Path(destination).name.lower() != "node":
         raise ArchiveError("Destination directory must be named node")
@@ -266,4 +267,4 @@ def install_pinned_dependency(cache_root, destination, *,
             archive, target, progress=install_progress,
             cleanup_warnings=warnings, enroll_manifest=enroll_manifest),
         download_progress=download_progress, install_progress=install_progress,
-        restart=restart)
+        restart=restart, retain_archive=retain_archive)

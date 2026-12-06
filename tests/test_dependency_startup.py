@@ -108,12 +108,14 @@ class WindowsCoordinatorTests(unittest.TestCase):
 
     def fake_ffmpeg(self, source, cache, destination, **kwargs):
         self.assertTrue(kwargs["enroll_manifest"])
+        self.assertTrue(kwargs["retain_archive"])
         self.assertEqual(source, FFMPEG_SOURCES[2])
         self.assertEqual(destination, self.root / "ffmpeg")
         self.enroll("ffmpeg")
 
     def fake_node(self, cache, destination, **kwargs):
         self.assertTrue(kwargs["enroll_manifest"])
+        self.assertTrue(kwargs["retain_archive"])
         self.assertEqual(destination, self.root / "node")
         self.enroll("node")
 
