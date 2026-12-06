@@ -124,7 +124,8 @@ class EarlyStartup:
     def prepare_dependencies(self, *, stop_event=None, on_progress=None,
                              on_backup=None, authorize_repair=None,
                              authorize_manual=None, authorize_manifest_recovery=None,
-                             authorize_action=None):
+                             authorize_action=None, automatic_recovery=False,
+                             manual_components=()):
         """Called only after the core gate; no runtime binding before success."""
         if self.owner.handle is None or not self._core_checked:
             raise StartupError("Dependencies require completed core gate and ownership")
@@ -146,7 +147,8 @@ class EarlyStartup:
             authorize_repair=authorize_repair, preserve_download_on_stop=True,
             authorize_manual=authorize_manual,
             authorize_manifest_recovery=authorize_manifest_recovery,
-            authorize_action=authorize_action)
+            authorize_action=authorize_action, automatic_recovery=automatic_recovery,
+            manual_components=manual_components)
 
     def close_control(self):
         self.control.close()

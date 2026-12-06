@@ -10,13 +10,15 @@ from datetime import datetime
 import os
 from pathlib import Path
 
-from archive_extract import ArchiveError, ArchiveCancelled, _check
-from dependency_download import DownloadProgress, DownloadError, _check_path, _locked
+from archive_extract import ArchiveError, ArchiveCancelled, _check, _report
+from dependency_download import (DownloadProgress, DownloadError, _check_path,
+                                 _locked, consume_verified)
 from dependency_install import InstallProgress, _destination_lock, _publication_lock, verify_file
 from dependency_integrity import (load_manifest, publication_pending,
                                   verify_dependency_inventory)
 from dependency_sources import FFMPEG_SOURCES, NODE_SOURCE
-from dependency_archives import find_archive
+from dependency_archives import find_archive, retain_download
+from dependency_reconstruction import reconstruct_pinned_component
 from node_runtime import select_node
 from ffmpeg_runtime import select_ffmpeg
 import node_archive
@@ -149,7 +151,8 @@ def prepare_dependencies(root, *, authorize_repair=None, ffmpeg_source=None,
                          on_progress=None, on_backup=None,
                          preserve_download_on_stop=False,
                          authorize_manual=None, authorize_manifest_recovery=None,
-                         authorize_action=None):
+                         authorize_action=None, automatic_recovery=False,
+                         manual_components=()):
     """Ensure FFmpeg then Node, using only trusted pins and persisted baselines.
 
     authorize_repair(Assessment) must return the boolean True explicitly.
@@ -168,11 +171,28 @@ def prepare_dependencies(root, *, authorize_repair=None, ffmpeg_source=None,
     verified blocks); installation and verification still observe cancellation.
     Optional config.ini local archive paths select the exact pinned local
     installer instead of network acquisition; errors never fall back.
+    Production automatic_recovery preserves invalid regular manifests,
+    reconstructs unregistered exact pinned distributions, and replaces
+    other invalid dependencies. Only explicitly requested manual enrollment
+    can invoke the action requester. The default low-level API remains
+    consent-based for callers that do not opt into the production policy.
     """
     if os.name != "nt":
         raise ArchiveError("Dependency startup is supported only on Windows")
     if authorize_action is not None and (authorize_manual is not None or authorize_repair is not None):
         raise ArchiveError("Conflicting dependency authorization policies")
+    manual_components = frozenset(manual_components)
+    if not manual_components <= {"ffmpeg", "node"}:
+        raise ArchiveError("Unknown manual enrollment component")
+    if automatic_recovery:
+        if any(callback is not None for callback in (
+                authorize_manual, authorize_repair, authorize_manifest_recovery)):
+            raise ArchiveError("Conflicting automatic recovery policy")
+        if manual_components and authorize_action is None:
+            raise ArchiveError("Manual enrollment requires an authorization requester")
+        authorize_manifest_recovery = lambda _reason: True
+    elif manual_components:
+        raise ArchiveError("Manual component selection requires automatic recovery mode")
 
     class PauseOnStop:
         def is_set(self):
@@ -211,7 +231,17 @@ def prepare_dependencies(root, *, authorize_repair=None, ffmpeg_source=None,
                 continue
 
             action = None
-            if assessment.status != "missing" and authorize_action is not None:
+            if automatic_recovery:
+                if name in manual_components and assessment.status != "missing":
+                    if assessment.status != "unregistered":
+                        raise DependencyActionRequired(assessment)
+                    action = authorize_action(assessment)
+                    _check(check)
+                    if action not in ("manual", "repair"):
+                        raise DependencyActionRequired(assessment)
+                elif assessment.status != "missing":
+                    action = "repair"
+            elif assessment.status != "missing" and authorize_action is not None:
                 action = authorize_action(assessment)
                 _check(check)
                 allowed = ("manual", "repair") if assessment.status == "unregistered" else ("repair",)
@@ -257,10 +287,6 @@ def prepare_dependencies(root, *, authorize_repair=None, ffmpeg_source=None,
                 else:
                     source = _source(ffmpeg_source, extractor, check) if name == "ffmpeg" else None
                     cache = _safe_directory(root / ".dependency-cache")
-            if assessment.status != "missing":
-                backup = _backup_existing(root, name, assessment, check)
-                if on_backup is not None:
-                    on_backup(name, backup)
             _check(check)
             install = progress(name, "install")
             callback = None if on_progress is None else (
@@ -269,6 +295,34 @@ def prepare_dependencies(root, *, authorize_repair=None, ffmpeg_source=None,
                 callback, pause_event=PauseOnStop() if preserve_download_on_stop else pause_event,
                 cancel_event=None if preserve_download_on_stop else stop_event)
             destination = root / name
+            if automatic_recovery and assessment.status != "missing":
+                # Acquire independent trusted evidence BEFORE moving the
+                # existing component. The retained archive is the durable
+                # acquisition result; cache cleanup is safe once it exists.
+                if local is None:
+                    approved_source = source if name == "ffmpeg" else NODE_SOURCE
+                    spec = approved_source.download
+                    retained = consume_verified(
+                        spec, cache / spec.source_id,
+                        lambda archive: retain_download(root, spec, archive, progress=install),
+                        progress=download)
+                    local = retained.result
+                else:
+                    approved_source = source if name == "ffmpeg" else NODE_SOURCE
+                _check(check)
+                if assessment.status == "unregistered":
+                    reconstructed = reconstruct_pinned_component(
+                        root, name, local, approved_source,
+                        extractor=extractor, progress=check)
+                    if reconstructed is not None:
+                        ready[name] = reconstructed
+                        continue
+                _report(check, "automatic_replacement_required", force=True)
+            if assessment.status != "missing":
+                backup = _backup_existing(root, name, assessment, check)
+                if on_backup is not None:
+                    on_backup(name, backup)
+            _check(check)
             if local is not None:
                 # The local archive stays owned by the user. Reuse existing
                 # private staging, pin validation and readback/enrollment.

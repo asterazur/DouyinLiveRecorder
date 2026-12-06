@@ -148,6 +148,26 @@ class AuthorizationTests(unittest.TestCase):
         self.assertEqual(result, "abort")
         self.assertIsNone(self.broker.pending())
 
+    def test_no_default_timeout_and_shutdown_still_available(self):
+        self.broker.timeout = None
+        thread, request = self.begin()
+        self.assertIsNone(request["timeout_seconds"])
+        self.assertIsNone(self.broker._deadline)
+        self.answer(request, "manual")
+        self.done(thread)
+        self.assertEqual(self.results, ["manual"])
+
+    def test_manual_enrollment_arguments_are_explicit_and_component_specific(self):
+        from startup_authorization import manual_enrollment_arguments
+        self.assertEqual(manual_enrollment_arguments([]), frozenset())
+        self.assertEqual(manual_enrollment_arguments(["--manual-dependency", "node"]),
+                         frozenset({"node"}))
+        self.assertEqual(manual_enrollment_arguments([
+            "--manual-dependency", "node", "--manual-dependency", "ffmpeg"]),
+            frozenset({"node", "ffmpeg"}))
+        with self.assertRaises(SystemExit):
+            manual_enrollment_arguments(["--manual-dependency", "all"])
+
     def test_announcement_failure_clears_request(self):
         def fail(_):
             raise OSError("fixture")
@@ -183,7 +203,8 @@ class AuthorizationTests(unittest.TestCase):
         self.assertLess(source.index('if "--dependency-status"'),
                         source.index("EarlyStartup(application_root()"))
         self.assertIn("authorize_action=_authorization.choose_dependency", source)
-        self.assertIn("authorize_manifest_recovery=_authorization.recover_manifest", source)
+        self.assertIn("automatic_recovery=True, manual_components=_manual_components", source)
+        self.assertNotIn("authorize_manifest_recovery=_authorization.recover_manifest", source)
 
 
 if __name__ == "__main__":

@@ -48,6 +48,9 @@ if "--build-identity" in sys.argv[1:]:
     print(json.dumps(_frozen_identity, sort_keys=True, ensure_ascii=True))
     sys.exit(0)
 
+from startup_authorization import manual_enrollment_arguments
+_manual_components = manual_enrollment_arguments(sys.argv[1:])
+
 # Establish lifetime ownership and authenticated control before any ordinary
 # recorder imports, recovery, downloads, runtime validation or worker startup.
 import atexit
@@ -153,8 +156,8 @@ _startup.control.authorization = _authorization
 try:
     _dependency_runtimes = _startup.prepare_dependencies(
         stop_event=_shutdown_requested,
+        automatic_recovery=True, manual_components=_manual_components,
         authorize_action=_authorization.choose_dependency,
-        authorize_manifest_recovery=_authorization.recover_manifest,
         on_progress=lambda component, scope, snapshot: emit_runtime_event(
             "runtime_startup_progress", runtime_pid=os.getpid(),
             instance_id=_startup.control.instance_id, component=component,

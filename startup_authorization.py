@@ -4,6 +4,7 @@ No approval is persisted. The recorder owns the request and its allowed
 choices; a client can only answer the current request. Authentication is
 provided by the existing local control server, not by the request ID.
 """
+import argparse
 import math
 import secrets
 import threading
@@ -12,10 +13,18 @@ import time
 from archive_extract import ArchiveCancelled
 
 
+def manual_enrollment_arguments(arguments):
+    """Manual enrollment is a per-launch request, never a saved approval."""
+    parser = argparse.ArgumentParser(description="DouyinLiveRecorder startup")
+    parser.add_argument("--manual-dependency", choices=("ffmpeg", "node"),
+                        action="append", default=[])
+    return frozenset(parser.parse_args(arguments).manual_dependency)
+
+
 class StartupAuthorization:
-    def __init__(self, *, stop_event, announce=None, timeout=300):
-        if not math.isfinite(timeout) or timeout <= 0:
-            raise ValueError("Positive finite authorization timeout required")
+    def __init__(self, *, stop_event, announce=None, timeout=None):
+        if timeout is not None and (not math.isfinite(timeout) or timeout <= 0):
+            raise ValueError("Positive finite authorization timeout or None required")
         self.stop_event = stop_event
         self.announce = announce
         self.timeout = timeout
@@ -27,7 +36,7 @@ class StartupAuthorization:
     def _live(self):
         return (self._pending is not None and self._answer is None
                 and not self.stop_event.is_set()
-                and time.monotonic() < self._deadline)
+                and (self._deadline is None or time.monotonic() < self._deadline))
 
     def pending(self):
         with self._condition:
@@ -63,7 +72,7 @@ class StartupAuthorization:
                 "timeout_seconds": self.timeout,
             }
             self._pending = request
-            self._deadline = time.monotonic() + self.timeout
+            self._deadline = None if self.timeout is None else time.monotonic() + self.timeout
             self._answer = None
         try:
             if self.announce is not None:
@@ -74,10 +83,13 @@ class StartupAuthorization:
                         raise ArchiveCancelled("Startup authorization cancelled")
                     if self._answer is not None:
                         return self._answer
-                    remaining = self._deadline - time.monotonic()
-                    if remaining <= 0:
-                        return "abort"
-                    self._condition.wait(min(remaining, 0.1))
+                    if self._deadline is None:
+                        self._condition.wait(0.1)
+                    else:
+                        remaining = self._deadline - time.monotonic()
+                        if remaining <= 0:
+                            return "abort"
+                        self._condition.wait(min(remaining, 0.1))
         finally:
             with self._condition:
                 self._pending = None

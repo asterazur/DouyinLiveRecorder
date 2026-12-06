@@ -208,3 +208,37 @@ Reference extraction uses temporary space approximately equal to the
 archive plus unpacked distribution; the original archive and installation
 are not replaced. This mechanism is not yet invoked automatically during
 startup; acquisition/automatic repair integration is the next stage.
+
+
+### Production automatic recovery policy (agreed Alpha1)
+
+main.py explicitly enables automatic_recovery. The low-level coordinator
+continues to support its previous explicit-approval API when this mode
+is not selected. Production automatically preserves malformed regular
+dependency manifests, and compares unregistered installations with
+independently verified reference archives before any native execution.
+Exact matching and compatible installations are enrolled without
+replacement. Mismatches and already enrolled damaged/marked installations
+use pinned replacement and timestamped backup, without a requester.
+Unsafe references, I/O errors, cancellation and unavailable trusted
+archives stop startup. No automatic trust in observed local bytes.
+
+For replacement or reconstruction of an existing component, acquisition
+of the verified archive (configured, retained, or downloaded) precedes
+renaming its directory. A newly acquired archive is retained and verified
+before cache cleanup; the retained archive remains even if later repair
+fails. Complete extraction/publication happens after backup, so an
+extraction or disk-space failure can leave the component absent, but its
+backup and verified archive survive. No automatic rollback or backup
+deletion. The new policy makes no changes to source fallback rules.
+
+A user can specifically request manual enrollment on a launch with
+--manual-dependency ffmpeg and/or --manual-dependency node. This invokes
+the authenticated requester for the selected unregistered component;
+it does not itself approve running the supplied binaries. Already ready
+or missing components follow the usual policy; a damaged/marked selected
+component is refused, not manually rebaselined. Ordinary startup does
+not wait for decisions. An exceptional requester has no default timeout
+(timeout_seconds is null); it remains cancellable by authenticated stop.
+Finite timeout remains an optional API setting for tests or other callers.
+GUI controls and native integrated validation are still outstanding.
