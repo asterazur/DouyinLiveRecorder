@@ -167,19 +167,19 @@ class WindowsCoordinatorTests(unittest.TestCase):
         self.enroll("node")
         (self.root / "ffmpeg/ffmpeg.exe").write_bytes(b"changed")
         node_record = di.load_manifest(self.root)["components"]["node"]
-        backups = []
+        removed_paths = []
         with patch.object(ds, "find_archive", return_value=(self.root / "fixture.zip", FFMPEG_SOURCES[2])), \
                 patch.object(ds.ffmpeg_archive, "install_pinned_archive",
                              side_effect=self.fake_local_replacement) as f, \
                 patch.object(ds.node_archive, "install_pinned_dependency") as n:
             result = ds.prepare_dependencies(self.root, authorize_repair=lambda _: True,
-                                             on_backup=lambda name, path: backups.append((name, path)))
+                                             on_removed=lambda name, path: removed_paths.append((name, path)))
             self.assertEqual(result, self.runtime)
             f.assert_called_once()
             n.assert_not_called()
-        self.assertEqual(len(backups), 1)
-        self.assertEqual(backups[0][0], "ffmpeg")
-        self.assertEqual((backups[0][1] / "ffmpeg.exe").read_bytes(), b"changed")
+        self.assertEqual(len(removed_paths), 1)
+        self.assertEqual(removed_paths[0][0], "ffmpeg")
+        self.assertEqual((removed_paths[0][1] / "ffmpeg.exe").read_bytes(), b"changed")
         self.assertEqual(di.load_manifest(self.root)["components"]["node"], node_record)
 
     @unittest.skipUnless(os.name == "nt", "Windows startup coordination")
@@ -195,7 +195,7 @@ class WindowsCoordinatorTests(unittest.TestCase):
             f.assert_called_once()
             n.assert_not_called()
         self.assertEqual((self.root / "ffmpeg/ffmpeg.exe").read_bytes(), b"changed")
-        self.assertFalse(list(self.root.glob("ffmpeg.backup-*")))
+        self.assertFalse(list(self.root.glob("ffmpeg_removed--*")))
 
     @unittest.skipUnless(os.name == "nt", "Windows startup coordination")
     def test_paused_download_does_not_switch_source_or_continue(self):
@@ -236,7 +236,7 @@ class WindowsCoordinatorTests(unittest.TestCase):
                 ds.prepare_dependencies(self.root, authorize_repair=approve)
             f.assert_not_called()
         self.assertTrue(dest.is_dir())
-        self.assertFalse(list(self.root.glob("ffmpeg.backup-*")))
+        self.assertFalse(list(self.root.glob("ffmpeg_removed--*")))
 
     @unittest.skipUnless(os.name == "nt", "Windows startup coordination")
     def test_invalid_manifest_no_install_no_repair(self):

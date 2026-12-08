@@ -122,7 +122,8 @@ class EarlyStartup:
         return result
 
     def prepare_dependencies(self, *, stop_event=None, on_progress=None,
-                             on_backup=None, authorize_repair=None,
+                             on_removed=None, on_manifest_preserved=None,
+                             authorize_repair=None,
                              authorize_manual=None, authorize_manifest_recovery=None,
                              authorize_action=None, automatic_recovery=False,
                              manual_components=()):
@@ -143,7 +144,8 @@ class EarlyStartup:
             extractor = path
         return prepare_dependencies(
             self.root, extractor=extractor, stop_event=stop_event,
-            on_progress=on_progress, on_backup=on_backup,
+            on_progress=on_progress, on_removed=on_removed,
+            on_manifest_preserved=on_manifest_preserved,
             authorize_repair=authorize_repair, preserve_download_on_stop=True,
             authorize_manual=authorize_manual,
             authorize_manifest_recovery=authorize_manifest_recovery,

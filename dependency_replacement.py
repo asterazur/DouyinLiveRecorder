@@ -3,9 +3,9 @@
 The caller owns the installation and startup transaction. All paths are
 on the installation volume. Two directory renames are NOT one atomic
 transaction; a persistent publication marker prevents trust across the
-gap. Stale candidates/backups are never adopted or deleted automatically.
+gap. Stale candidates/removed installations are never adopted or deleted automatically.
 """
-from datetime import datetime
+from datetime import datetime, timezone
 import logging
 import os
 from pathlib import Path
@@ -37,19 +37,29 @@ def _unused(root, stem):
         path = root / (stem + suffix)
         if not _exists(path):
             return path
-    raise ArchiveError("No unused dependency replacement or backup name")
+    raise ArchiveError("No unused dependency replacement candidate name")
 
 
-def _notify_backup(callback, name, path):
+def _removed_path(root, name):
+    now = datetime.now(timezone.utc)
+    stamp = now.strftime("%Y%m%d-%H%M%S.") + f"{now.microsecond // 1000:03d}"
+    for counter in range(10):
+        path = root / f"{name}_removed--{stamp}{counter}Z"
+        if not _exists(path):
+            return path
+    raise ArchiveError(f"{name}: all ten removal names are occupied; original and verified candidate retained")
+
+
+def _notify_removed(callback, name, path):
     if callback is not None:
         try:
             callback(name, path)
         except Exception:
-            logging.getLogger(__name__).warning("Dependency backup notification failed")
+            logging.getLogger(__name__).warning("Dependency removal notification failed")
 
 
 def replace_dependency(root, name, archive, source, *, select, check_existing,
-                       extractor=None, progress=None, on_backup=None):
+                       extractor=None, progress=None, on_removed=None):
     """Install privately, validate, then swap only the specified component.
 
     Never use a previous _new folder as a trusted candidate. A failed
@@ -106,15 +116,14 @@ def replace_dependency(root, name, archive, source, *, select, check_existing,
             require_inventory(expected, inventory_tree(candidate, progress=progress))
             check_existing()
             _regular(destination, directory=True)
-            stamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S%z")
-            backup = _unused(root, name + ".backup-" + stamp)
+            removed = _removed_path(root, name)
             _report(progress, "replacement_verified", force=True)
             _check(progress)
             # From here, the old directory is untrusted until the new
             # publication and its real-root manifest have passed readback.
             begin_publication(destination, replacing=True)
             _report(progress, "swapping_replacement", force=True)
-            publish_new(destination, backup)
+            publish_new(destination, removed)
             try:
                 publish_new(candidate, destination)
             except (ArchiveError, OSError):
@@ -123,13 +132,13 @@ def replace_dependency(root, name, archive, source, *, select, check_existing,
                 # directory stays marked for a fresh verified repair.
                 if not _exists(destination):
                     try:
-                        publish_new(backup, destination)
+                        publish_new(removed, destination)
                     except (ArchiveError, OSError):
                         pass
-                if _exists(backup):
-                    _notify_backup(on_backup, name, backup)
+                if _exists(removed):
+                    _notify_removed(on_removed, name, removed)
                 raise
-            _notify_backup(on_backup, name, backup)
+            _notify_removed(on_removed, name, removed)
             readback = PublicationReadback(progress)
             observed = inventory_tree(destination, progress=readback,
                                       phase="hashing_published_distribution")
@@ -139,4 +148,4 @@ def replace_dependency(root, name, archive, source, *, select, check_existing,
                                     inventory=observed)
             finish_publication(destination)
             _report(progress, "replacement_published", force=True)
-            return backup
+            return removed

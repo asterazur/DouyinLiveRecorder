@@ -144,6 +144,16 @@ class StartupTests(unittest.TestCase):
             self.assertTrue(prepare.call_args.kwargs["preserve_download_on_stop"])
             self.assertIsNone(prepare.call_args.kwargs["extractor"])
 
+    def test_dependency_notifications_forwarded_separately(self):
+        session = self.session().start()
+        session.verify_core(None)
+        removed = lambda component, path: None
+        preserved = lambda path: None
+        with patch("dependency_startup.prepare_dependencies") as prepare:
+            session.prepare_dependencies(on_removed=removed, on_manifest_preserved=preserved)
+            self.assertIs(prepare.call_args.kwargs["on_removed"], removed)
+            self.assertIs(prepare.call_args.kwargs["on_manifest_preserved"], preserved)
+
     def test_existing_extractor_selected_not_silently_ignored(self):
         session = self.session().start()
         session.verify_core(None)
@@ -173,6 +183,9 @@ class StartupTests(unittest.TestCase):
         self.assertLess(source[:source.index("_startup.prepare_dependencies(")].count("\n") + 1, src_import)
         self.assertEqual(source.count("EarlyStartup(application_root()"), 1)
         self.assertNotIn("_shutdown_control.start()", source)
+        self.assertIn('"runtime_dependency_removed"', source)
+        self.assertIn('"runtime_dependency_manifest_preserved"', source)
+        self.assertNotIn('"runtime_dependency_backup"', source)
 
 
 if __name__ == "__main__":

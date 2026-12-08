@@ -125,7 +125,8 @@ def _source(source, extractor, progress):
 
 def prepare_dependencies(root, *, authorize_repair=None, ffmpeg_source=None,
                          extractor=None, stop_event=None, pause_event=None,
-                         on_progress=None, on_backup=None,
+                         on_progress=None, on_removed=None,
+                         on_manifest_preserved=None,
                          preserve_download_on_stop=False,
                          authorize_manual=None, authorize_manifest_recovery=None,
                          authorize_action=None, automatic_recovery=False,
@@ -141,8 +142,9 @@ def prepare_dependencies(root, *, authorize_repair=None, ffmpeg_source=None,
     authorize_manifest_recovery(reason) must return True before preserving
     an invalid manifest and discarding all of its untrusted records.
     on_progress(component, scope, snapshot) is observational; scopes are
-    download/install/verification. on_backup(component, path) receives
-    the actual preserved path. Download pause/cancel and all failures
+    download/install/verification. on_removed(component, path) reports
+    a displaced dependency directory (not replacement success).
+    on_manifest_preserved(path) reports a separately preserved manifest. Download pause/cancel and all failures
     propagate; never report ready or switch mirrors after a failure.
     preserve_download_on_stop maps lifetime stop to download pause (retain
     verified blocks); installation and verification still observe cancellation.
@@ -197,8 +199,8 @@ def prepare_dependencies(root, *, authorize_repair=None, ffmpeg_source=None,
         _safe_directory(root / "config")
         preserved = prepare_manifest(
             root, authorize_recovery=authorize_manifest_recovery, progress=initial)
-        if preserved is not None and on_backup is not None:
-            on_backup("manifest", preserved)
+        if preserved is not None and on_manifest_preserved is not None:
+            on_manifest_preserved(preserved)
         ready = {}
         for name in ("ffmpeg", "node"):
             check = progress(name, "verification")
@@ -300,7 +302,7 @@ def prepare_dependencies(root, *, authorize_repair=None, ffmpeg_source=None,
                     root, name, local, approved_source, extractor=extractor,
                     select=select,
                     check_existing=lambda: _check_replacement(root, name, assessment, check),
-                    progress=install, on_backup=on_backup)
+                    progress=install, on_removed=on_removed)
             elif local is not None:
                 # The local archive stays owned by the user. Reuse existing
                 # private staging, pin validation and readback/enrollment.

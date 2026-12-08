@@ -162,10 +162,13 @@ try:
             "runtime_startup_progress", runtime_pid=os.getpid(),
             instance_id=_startup.control.instance_id, component=component,
             scope=scope, **snapshot),
-        on_backup=lambda component, path: emit_runtime_event(
-            "runtime_dependency_backup", runtime_pid=os.getpid(),
+        on_removed=lambda component, path: emit_runtime_event(
+            "runtime_dependency_removed", runtime_pid=os.getpid(),
             instance_id=_startup.control.instance_id, component=component,
-            backup_path=str(path)))
+            removed_path=str(path)),
+        on_manifest_preserved=lambda path: emit_runtime_event(
+            "runtime_dependency_manifest_preserved", runtime_pid=os.getpid(),
+            instance_id=_startup.control.instance_id, preserved_path=str(path)))
 except (ArchiveCancelled, DownloadPaused):
     startup_exit("DLR startup cancelled or paused; verified download blocks retained.",
                  cancelled=True)

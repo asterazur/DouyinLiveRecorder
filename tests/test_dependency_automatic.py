@@ -82,16 +82,16 @@ class AutomaticTests(unittest.TestCase):
             find.assert_not_called()
             consume.assert_not_called()
 
-    def test_unregistered_exact_match_reconstructs_without_backup(self):
+    def test_unregistered_exact_match_reconstructs_without_removal(self):
         self.create("ffmpeg")
         with patch.object(ds, "find_archive", return_value=(self.archive, FFMPEG_SOURCES[2])), \
                 patch.object(ds, "reconstruct_pinned_component",
                              return_value=self.runtime["ffmpeg"]) as reconstruct, \
-                patch.object(ds, "replace_dependency") as backup, \
+                patch.object(ds, "replace_dependency") as replacement, \
                 patch.object(ds.ffmpeg_archive, "install_pinned_archive") as install:
             self.assertEqual(self.prepare(), self.runtime)
             reconstruct.assert_called_once()
-            backup.assert_not_called()
+            replacement.assert_not_called()
             install.assert_not_called()
 
     def test_unregistered_mismatch_replaces_and_preserves(self):
@@ -101,8 +101,8 @@ class AutomaticTests(unittest.TestCase):
                 patch.object(ds, "reconstruct_pinned_component", return_value=None), \
                 patch.object(ds.ffmpeg_archive, "install_pinned_archive", side_effect=self.fake_install):
             self.assertEqual(self.prepare(), self.runtime)
-        self.assertEqual(len(list(self.root.glob("ffmpeg.backup-*"))), 1)
-        self.assertEqual(next(self.root.glob("ffmpeg.backup-*")) .joinpath("keep").read_bytes(),
+        self.assertEqual(len(list(self.root.glob("ffmpeg_removed--*"))), 1)
+        self.assertEqual(next(self.root.glob("ffmpeg_removed--*")) .joinpath("keep").read_bytes(),
                          b"old")
 
     def test_damaged_enrolled_dependency_replaced_without_rebaseline(self):
@@ -113,7 +113,7 @@ class AutomaticTests(unittest.TestCase):
                 patch.object(ds.ffmpeg_archive, "install_pinned_archive", side_effect=self.fake_install):
             self.assertEqual(self.prepare(), self.runtime)
             reconstruct.assert_not_called()
-        self.assertEqual(next(self.root.glob("ffmpeg.backup-*")).joinpath("ffmpeg.exe").read_bytes(),
+        self.assertEqual(next(self.root.glob("ffmpeg_removed--*")).joinpath("ffmpeg.exe").read_bytes(),
                          b"damaged")
 
     def test_missing_reference_acquired_before_rename(self):
@@ -154,16 +154,16 @@ class AutomaticTests(unittest.TestCase):
                 self.prepare()
         self.assertEqual((self.ffmpeg / "ffmpeg.exe").read_bytes(), b"damaged")
         self.assertEqual(self.manifest.read_bytes(), original)
-        self.assertFalse(list(self.root.glob("ffmpeg.backup-*")))
+        self.assertFalse(list(self.root.glob("ffmpeg_removed--*")))
 
     def test_paused_acquisition_preserves_original_location(self):
         self.create("ffmpeg")
         with patch.object(ds, "find_archive", return_value=None), \
                 patch.object(ds, "consume_verified", side_effect=DownloadPaused("fixture")), \
-                patch.object(ds, "replace_dependency") as backup:
+                patch.object(ds, "replace_dependency") as replacement:
             with self.assertRaises(DownloadPaused):
                 self.prepare()
-            backup.assert_not_called()
+            replacement.assert_not_called()
         self.assertTrue(self.ffmpeg.is_dir())
 
     def test_invalid_manifest_preserved_and_both_reconstructed(self):
@@ -178,9 +178,9 @@ class AutomaticTests(unittest.TestCase):
             return self.archive, sources[0]
         with patch.object(ds, "find_archive", side_effect=find), \
                 patch.object(ds, "reconstruct_pinned_component", side_effect=reconstruct), \
-                patch.object(ds, "replace_dependency") as backup:
+                patch.object(ds, "replace_dependency") as replacement:
             self.assertEqual(self.prepare(), self.runtime)
-            backup.assert_not_called()
+            replacement.assert_not_called()
         self.assertEqual(calls, ["ffmpeg", "node"])
         preserved = next((self.root / "config").glob("DLR_Integrity.invalid-*"))
         self.assertEqual((preserved / di.MANIFEST_NAME).read_bytes(), b"bad")

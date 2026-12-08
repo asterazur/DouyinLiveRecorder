@@ -185,13 +185,15 @@ class RecoveryTests(unittest.TestCase):
     def test_invalid_manifest_preserved_no_automatic_rebaseline(self):
         self.make_manual("ffmpeg")
         self.manifest_path.write_bytes(b"bad")
-        backups = []
+        preserved = []
+        removed = []
         with self.assertRaises(ds.DependencyActionRequired):
             ds.prepare_dependencies(self.root, authorize_manifest_recovery=lambda _: True,
-                                    on_backup=lambda name, path: backups.append((name, path)))
-        self.assertEqual(len(backups), 1)
-        self.assertEqual(backups[0][0], "manifest")
-        self.assertEqual(backups[0][1].read_bytes(), b"bad")
+                                    on_manifest_preserved=preserved.append,
+                                    on_removed=lambda name, path: removed.append((name, path)))
+        self.assertEqual(len(preserved), 1)
+        self.assertEqual(preserved[0].read_bytes(), b"bad")
+        self.assertFalse(removed)
         self.assertIsNone(di.load_manifest(self.root))
         self.select_ffmpeg.assert_not_called()
 

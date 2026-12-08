@@ -180,3 +180,5 @@ backup_config/
 /node_new*/
 /ffmpeg.backup-*/
 /node.backup-*/
+/ffmpeg_removed--*/
+/node_removed--*/

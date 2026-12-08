@@ -1,4 +1,5 @@
 """Verified replacement publication and interruption safeguards."""
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 import tempfile
@@ -30,7 +31,7 @@ class ReplacementTests(unittest.TestCase):
         self.old.mkdir()
         (self.old / "ffmpeg.exe").write_bytes(b"old")
         self.stop = threading.Event()
-        self.backups = []
+        self.removed_paths = []
         self.probe = patch.object(dr.ffmpeg_archive, "install_pinned_archive",
                                   side_effect=self.install)
         self.installer = self.probe.start()
@@ -64,14 +65,15 @@ class ReplacementTests(unittest.TestCase):
         kwargs.setdefault("select", self.select)
         kwargs.setdefault("check_existing", lambda: None)
         kwargs.setdefault("progress", InstallProgress(cancel_event=self.stop))
-        kwargs.setdefault("on_backup", lambda name, path: self.backups.append(path))
+        kwargs.setdefault("on_removed", lambda name, path: self.removed_paths.append(path))
         return dr.replace_dependency(self.root, self.name, self.archive, self.source, **kwargs)
 
     def test_verified_swap_and_manifest(self):
-        backup = self.replace()
-        self.assertEqual((backup / "ffmpeg.exe").read_bytes(), b"old")
+        removed = self.replace()
+        self.assertEqual((removed / "ffmpeg.exe").read_bytes(), b"old")
         self.assertEqual((self.old / "ffmpeg.exe").read_bytes(), b"verified")
-        self.assertEqual(self.backups, [backup])
+        self.assertEqual(self.removed_paths, [removed])
+        self.assertRegex(removed.name, r"^ffmpeg_removed--[0-9]{8}-[0-9]{6}\.[0-9]{4}Z$")
         self.assertFalse((self.root / "ffmpeg_new").exists())
         self.assertFalse(di.publication_pending(self.old))
         self.assertEqual(di.verify_dependency_inventory(self.root, "ffmpeg")["reference"],
@@ -85,10 +87,59 @@ class ReplacementTests(unittest.TestCase):
         (self.old / "node.exe").write_bytes(b"old")
         with patch.object(dr.node_archive, "install_pinned_archive",
                           side_effect=lambda archive, dest, **kw: self.make_stage(dest, self.source)):
-            backup = self.replace()
-        self.assertEqual((backup / "node.exe").read_bytes(), b"old")
+            removed = self.replace()
+        self.assertRegex(removed.name, r"^node_removed--[0-9]{8}-[0-9]{6}\.[0-9]{4}Z$")
+        self.assertEqual((removed / "node.exe").read_bytes(), b"old")
         self.assertEqual((self.old / "node.exe").read_bytes(), b"verified")
         self.assertFalse(di.publication_pending(self.old))
+
+    def test_removal_timestamp_utc_milliseconds_and_collision_counter(self):
+        fixed = datetime(2026, 12, 8, 12, 50, 25, 169987, tzinfo=timezone.utc)
+        existing = self.root / "ffmpeg_removed--20261208-125025.1690Z"
+        existing.mkdir()
+        (existing / "keep").write_bytes(b"untouched")
+        with patch.object(dr, "datetime") as clock:
+            clock.now.return_value = fixed
+            removed = self.replace()
+            clock.now.assert_called_once_with(timezone.utc)
+        self.assertEqual(removed.name, "ffmpeg_removed--20261208-125025.1691Z")
+        self.assertEqual((removed / "ffmpeg.exe").read_bytes(), b"old")
+        self.assertEqual((existing / "keep").read_bytes(), b"untouched")
+
+    def test_all_ten_removal_names_occupied_preserves_both(self):
+        fixed = datetime(2026, 12, 8, 12, 50, 25, 169987, tzinfo=timezone.utc)
+        for counter in range(10):
+            occupied = self.root / f"ffmpeg_removed--20261208-125025.169{counter}Z"
+            occupied.mkdir()
+            (occupied / "keep").write_bytes(b"untouched")
+        with patch.object(dr, "datetime") as clock:
+            clock.now.return_value = fixed
+            with self.assertRaisesRegex(ArchiveError, "all ten removal names"):
+                self.replace()
+            clock.now.assert_called_once_with(timezone.utc)
+        self.assertEqual((self.old / "ffmpeg.exe").read_bytes(), b"old")
+        self.assertEqual((self.root / "ffmpeg_new/ffmpeg.exe").read_bytes(), b"verified")
+        self.assertFalse(di.publication_pending(self.old))
+        self.assertFalse(self.removed_paths)
+        for occupied in self.root.glob("ffmpeg_removed--*"):
+            self.assertEqual((occupied / "keep").read_bytes(), b"untouched")
+
+    def test_destination_appears_before_removal_rename(self):
+        real = dr.publish_new
+        def publish(base, destination):
+            if base == self.old:
+                destination.mkdir()
+                (destination / "keep").write_bytes(b"untouched")
+            return real(base, destination)
+        with patch.object(dr, "publish_new", side_effect=publish):
+            with self.assertRaisesRegex(ArchiveError, "destination already exists"):
+                self.replace()
+        self.assertEqual((self.old / "ffmpeg.exe").read_bytes(), b"old")
+        self.assertEqual((self.root / "ffmpeg_new/ffmpeg.exe").read_bytes(), b"verified")
+        self.assertTrue(di.publication_pending(self.old))
+        self.assertFalse(self.removed_paths)
+        occupied = next(self.root.glob("ffmpeg_removed--*"))
+        self.assertEqual((occupied / "keep").read_bytes(), b"untouched")
 
     def test_stage_failure_leaves_old_and_no_marker(self):
         self.installer.side_effect = ArchiveError("fixture")
@@ -96,7 +147,7 @@ class ReplacementTests(unittest.TestCase):
             self.replace()
         self.assertEqual((self.old / "ffmpeg.exe").read_bytes(), b"old")
         self.assertFalse(di.publication_pending(self.old))
-        self.assertFalse(self.backups)
+        self.assertFalse(self.removed_paths)
 
     def test_full_probe_failure_leaves_old(self):
         with self.assertRaisesRegex(ArchiveError, "compatibility"):
@@ -126,9 +177,9 @@ class ReplacementTests(unittest.TestCase):
         def progress(snapshot):
             if snapshot["phase"] == "swapping_replacement":
                 self.stop.set()
-        backup = self.replace(progress=InstallProgress(progress, self.stop))
+        removed = self.replace(progress=InstallProgress(progress, self.stop))
         self.assertTrue(self.stop.is_set())
-        self.assertTrue(backup.is_dir())
+        self.assertTrue(removed.is_dir())
         self.assertFalse(di.publication_pending(self.old))
         di.verify_dependency_inventory(self.root, "ffmpeg")
 
@@ -152,7 +203,7 @@ class ReplacementTests(unittest.TestCase):
                 self.replace()
         self.assertEqual((self.old / "ffmpeg.exe").read_bytes(), b"verified")
         self.assertTrue(di.publication_pending(self.old))
-        self.assertEqual((self.backups[0] / "ffmpeg.exe").read_bytes(), b"old")
+        self.assertEqual((self.removed_paths[0] / "ffmpeg.exe").read_bytes(), b"old")
 
     def test_state_change_before_swap_leaves_old(self):
         calls = []

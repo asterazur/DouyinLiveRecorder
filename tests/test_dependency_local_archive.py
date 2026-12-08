@@ -174,7 +174,7 @@ class LocalArchiveTests(unittest.TestCase):
         self.assertFalse((self.root / ".dependency-cache").exists())
 
     @unittest.skipUnless(os.name == "nt", "Windows startup")
-    def test_bad_local_archive_never_downloads_or_backs_up_existing(self):
+    def test_bad_local_archive_never_downloads_or_removes_existing(self):
         dest = self.root / "ffmpeg"
         dest.mkdir()
         (dest / "keep").write_bytes(b"original")
@@ -186,7 +186,7 @@ class LocalArchiveTests(unittest.TestCase):
             download.assert_not_called()
             install.assert_not_called()
         self.assertEqual((dest / "keep").read_bytes(), b"original")
-        self.assertFalse(list(self.root.glob("ffmpeg.backup-*")))
+        self.assertFalse(list(self.root.glob("ffmpeg_removed--*")))
 
     @unittest.skipUnless(os.name == "nt", "Windows startup")
     def test_local_seven_zip_requires_extractor_no_fallback(self):

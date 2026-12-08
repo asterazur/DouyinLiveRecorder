@@ -1,7 +1,10 @@
 # Startup dependency coordinator (D2c.2b)
 
-This module is an intermediate, independently testable coordinator;
-main.py does not yet invoke it. The caller must establish trusted core
+Historical stages are recorded below; the final production policy and
+verified replacement sections supersede earlier descriptions.
+
+Originally this module was an intermediate, independently testable coordinator;
+main.py did not yet invoke it. The caller must establish trusted core
 inventory and exclusive recorder lifetime ownership before invoking it.
 The startup transaction lock only serializes cooperating startup calls,
 not other running recorders or external tools.
@@ -99,7 +102,7 @@ missing, invalid, wrong-version or corrupt archive fails closed, without
 falling back to the network. A working registered runtime is reused without
 checking its configured archive. An existing damaged dependency still
 requires independent repair approval. The local archive is checked against
-compiled size/hash pins before any approved backup and again during private
+compiled size/hash pins before any approved removal and again during private
 staging. Normal extraction, compatibility, publication/readback and local
 manifest enrollment apply. The original user archive is not consumed or
 deleted, and no downloader cache is needed for local acquisition.
@@ -219,7 +222,7 @@ dependency manifests, and compares unregistered installations with
 independently verified reference archives before any native execution.
 Exact matching and compatible installations are enrolled without
 replacement. Mismatches and already enrolled damaged/marked installations
-use pinned replacement and timestamped backup, without a requester.
+use pinned replacement and timestamped removal, without a requester.
 Unsafe references, I/O errors, cancellation and unavailable trusted
 archives stop startup. No automatic trust in observed local bytes.
 
@@ -227,10 +230,9 @@ For replacement or reconstruction of an existing component, acquisition
 of the verified archive (configured, retained, or downloaded) precedes
 renaming its directory. A newly acquired archive is retained and verified
 before cache cleanup; the retained archive remains even if later repair
-fails. Complete extraction/publication happens after backup, so an
-extraction or disk-space failure can leave the component absent, but its
-backup and verified archive survive. No automatic rollback or backup
-deletion. The new policy makes no changes to source fallback rules.
+fails. Full preparation and verification now precede removal (see below).
+No automatic deletion of removed installations. The new policy makes no
+changes to source fallback rules.
 
 A user can specifically request manual enrollment on a launch with
 --manual-dependency ffmpeg and/or --manual-dependency node. This invokes
@@ -257,7 +259,7 @@ candidate is read back against the trusted staged inventory, and the old
 component is reassessed before the last cancellation check.
 
 A persistent incomplete-publication marker is written before moving the
-old component to its unique timestamped backup. The candidate then moves
+old component to its unique timestamped removal directory. The candidate then moves
 to the normal component name. The new distribution is read back and
 enrolled in the real manifest; only successful enrollment clears the
 marker. Late cancellation does not interrupt this publication sequence.
@@ -265,11 +267,28 @@ These are two separate renames, not an atomic exchange. If the second
 rename fails, restoration of the original name is attempted without
 overwriting anything; the marker remains. If the process crashes during
 the swap, a subsequent startup must verify/repair again. It never trusts
-a stale _new directory or deletes any previous backup. Preparation
+a stale _new directory or deletes any removed installation. Preparation
 failure, including lack of temporary disk space, leaves the original at
 its original path. This does not make the old compromised runtime safe
 to execute. Temporary replacement roots and collision-safe candidates
 may survive an interruption; normal startup never adopts their contents.
+
+Removed installations use the same UTC timestamp format as DLR_UI backups,
+with a deliberately different name: ffmpeg_removed--yyyyMMdd-HHmmss.fffnZ
+or node_removed--yyyyMMdd-HHmmss.fffnZ. Here fff is milliseconds and n is
+a single-digit collision counter (0 through 9). One timestamp is sampled;
+if all ten names exist, startup fails before the publication marker or
+old-directory rename, retaining the original and verified candidate.
+The rename itself never replaces an existing destination. No timestamp
+retry loop or automatic cleanup is performed. Older .backup-* directories
+remain ignored by Git and are not renamed or deleted.
+
+runtime_dependency_removed reports component and removed_path only after
+the old directory has been displaced and remains at that path. It does
+not assert activation success. Manifest preservation has its own event,
+runtime_dependency_manifest_preserved, with preserved_path. Both events
+include runtime_pid and instance_id. The old runtime_dependency_backup
+event is retired; genuine configuration and signing backups are unchanged.
 
 Manual enrollment accepts a space-separated list:
     python main.py --manual-dependency ffmpeg node
