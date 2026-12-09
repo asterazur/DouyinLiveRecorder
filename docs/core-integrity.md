@@ -64,3 +64,8 @@ coordinator, nor provide an interruptible interactive URL prompt or
 interrupt a blocking legacy proxy request immediately. The ownership lock
 coordinates cooperating processes; it is not protection against hostile
 filesystem modification or a legacy binary that ignores the lock.
+
+
+### D2c.5a — External build staging discovery
+
+The staging root is still required to be outside the recorder checkout and all genuine enclosing Git repositories. Git discovery now distinguishes an unrelated ordinary `.git` directory (such as Microsoft Git-interface preferences containing only `ms-persist.xml`) from a repository. Only the normal Git discovery miss in the C locale is accepted; unexpected errors, malformed gitfiles, suspicious incomplete repository metadata and unsafe marker entries fail closed. Explicit repository overrides must be unset; discovery ceilings cannot hide an enclosing repository. No existing preference files are modified. The committed export, clean source and unique build identity requirements are unchanged. Regression: `python -m unittest discover -s tests -p "test_build_identity.py" -v`.

@@ -135,6 +135,76 @@ class StagingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "outside"):
             prep.prepare_source(self.repo, self.repo, IDENTITY["version"])
 
+    def test_unrelated_git_preferences_directory_accepted(self):
+        marker = self.root / ".git"
+        marker.mkdir()
+        preferences = marker / "ms-persist.xml"
+        data = b"<PendingCommit><CommitComment /></PendingCommit>"
+        preferences.write_bytes(data)
+        stage, value = self.prepare()
+        self.assertTrue((stage / "source" / prep.IDENTITY_MODULE).is_file())
+        self.assertEqual(preferences.read_bytes(), data)
+
+    def test_genuine_enclosing_repository_rejected(self):
+        subprocess.check_call(["git", "init", "-q", str(self.root)])
+        with self.assertRaisesRegex(ValueError, "outside Git working trees"):
+            self.prepare()
+        self.assertFalse(list(self.work.iterdir()))
+
+    def test_preferences_do_not_hide_enclosing_repository(self):
+        subprocess.check_call(["git", "init", "-q", str(self.root)])
+        marker = self.work / ".git"
+        marker.mkdir()
+        (marker / "ms-persist.xml").write_bytes(b"<PendingCommit />")
+        with self.assertRaisesRegex(ValueError, "outside Git working trees"):
+            self.prepare()
+        self.assertEqual(list(self.work.iterdir()), [marker])
+
+    def test_broken_repository_metadata_refused(self):
+        marker = self.work / ".git"
+        marker.mkdir()
+        (marker / "HEAD").write_bytes(b"ref: refs/heads/main\n")
+        with self.assertRaisesRegex(ValueError, "Git repository metadata"):
+            self.prepare()
+        self.assertEqual(list(self.work.iterdir()), [marker])
+
+    def test_invalid_gitfile_refused(self):
+        marker = self.work / ".git"
+        marker.write_bytes(b"not a gitfile\n")
+        with self.assertRaisesRegex(ValueError, "Cannot establish|invalid Git marker"):
+            self.prepare()
+        self.assertEqual(list(self.work.iterdir()), [marker])
+
+    def test_unexpected_discovery_failure_refused(self):
+        result = subprocess.CompletedProcess([], 128, b"", b"fatal: dubious ownership")
+        with patch.object(prep.subprocess, "run", return_value=result):
+            with self.assertRaisesRegex(ValueError, "Cannot establish"):
+                self.prepare()
+        self.assertFalse(list(self.work.iterdir()))
+
+    def test_linked_worktree_rejected(self):
+        linked = self.root / "linked"
+        self.git("worktree", "add", "--detach", str(linked), "HEAD")
+        try:
+            with self.assertRaisesRegex(ValueError, "outside Git working trees"):
+                prep.prepare_source(self.repo, linked, IDENTITY["version"])
+            self.assertFalse(list(linked.glob("DLR_Build_*")))
+        finally:
+            self.git("worktree", "remove", str(linked))
+
+    def test_discovery_ceiling_cannot_hide_repository(self):
+        subprocess.check_call(["git", "init", "-q", str(self.root)])
+        with patch.dict("os.environ", {"GIT_CEILING_DIRECTORIES": str(self.root)}):
+            with self.assertRaisesRegex(ValueError, "outside Git working trees"):
+                self.prepare()
+        self.assertFalse(list(self.work.iterdir()))
+
+    def test_explicit_repository_override_refused(self):
+        with patch.dict("os.environ", {"GIT_DIR": str(self.repo / ".git")}):
+            with self.assertRaisesRegex(ValueError, "Unset explicit Git repository override"):
+                self.prepare()
+        self.assertFalse(list(self.work.iterdir()))
+
     def test_existing_stage_never_reused(self):
         stage, value = self.prepare()
         with patch.object(prep.uuid, "uuid4", return_value=type("ID", (), {"hex": value["build_id"]})()):

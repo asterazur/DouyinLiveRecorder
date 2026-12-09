@@ -7,6 +7,7 @@ checkout. Use a fresh external staging root controlled by the release operator.
 import argparse
 import io
 import json
+import os
 from pathlib import Path
 import stat
 import subprocess
@@ -28,14 +29,56 @@ def _git(root, *args):
                                    stderr=subprocess.PIPE, timeout=120)
 
 
+def _require_external_work_root(work_root):
+    """Use actual Git discovery, not merely the existence of a .git name."""
+    env = os.environ.copy()
+    # Do not let an inherited explicit repository or discovery ceiling hide
+    # a real enclosing working tree. Explicit repository overrides also
+    # affect the subsequent source-export commands, so refuse them.
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"):
+        if name in env:
+            raise ValueError("Unset explicit Git repository override: " + name)
+    env.pop("GIT_CEILING_DIRECTORIES", None)
+    env["GIT_DISCOVERY_ACROSS_FILESYSTEM"] = "1"
+    env["LC_ALL"] = env["LANG"] = env["LANGUAGE"] = "C"
+    result = subprocess.run(
+        ["git", "-C", str(work_root), "rev-parse", "--git-dir"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=120)
+    if result.returncode == 0:
+        raise ValueError("Staging root must be outside Git working trees")
+    # Only the ordinary, untranslated discovery miss is acceptable.
+    if (result.returncode != 128 or result.stdout.strip()
+            or result.stderr.strip() !=
+            b"fatal: not a git repository (or any of the parent directories): .git"):
+        raise ValueError("Cannot establish that staging root is outside Git working trees")
+    # Git can skip a malformed .git directory during discovery. Do not
+    # accept broken repository metadata or unreadable/redirected markers.
+    # An unrelated ordinary directory (e.g. only ms-persist.xml) is fine.
+    repository_entries = {
+        "head", "config", "config.worktree", "objects", "refs", "commondir",
+        "gitdir", "index", "packed-refs", "logs", "worktrees", "shallow",
+        "reftable", "branches", "hooks", "info",
+    }
+    for parent in (work_root, *work_root.parents):
+        marker = parent / ".git"
+        try:
+            info = marker.lstat()
+        except FileNotFoundError:
+            continue
+        if (not stat.S_ISDIR(info.st_mode)
+                or getattr(info, "st_file_attributes", 0) & 0x400):
+            raise ValueError("Unsafe or invalid Git marker: " + str(marker))
+        if any(entry.name.casefold() in repository_entries
+               for entry in marker.iterdir()):
+            raise ValueError("Unrecognized Git repository metadata: " + str(marker))
+
+
 def prepare_source(root, work_root, version):
     root = Path(root).resolve(strict=True)
     work_root = Path(work_root).resolve(strict=True)
     if not work_root.is_dir() or work_root == root or root in work_root.parents:
         raise ValueError("Select an existing staging root outside the source checkout")
-    for parent in (work_root, *work_root.parents):
-        if (parent / ".git").exists():
-            raise ValueError("Staging root must be outside Git working trees")
+    _require_external_work_root(work_root)
     if Path(_git(root, "rev-parse", "--show-toplevel").decode().strip()).resolve() != root:
         raise ValueError("Expected repository root")
     if _git(root, "status", "--porcelain", "--untracked-files=all").strip():
