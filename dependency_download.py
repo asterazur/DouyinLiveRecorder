@@ -191,7 +191,58 @@ def _check_path(path, directory=False):
 def _locked(directory):
     directory.mkdir(parents=True, exist_ok=True)
     _check_path(directory, directory=True)
-    lock = directory / "download.lock"
+    # Keep every existing caller on its original identity until coordinated migration.
+    with _lock_file(directory / "download.lock"):
+        yield
+
+
+_MAINTENANCE_SCOPES = frozenset({
+    "archives", "startup", "manifest", "install-ffmpeg", "install-node",
+    "publish-ffmpeg", "publish-node",
+})
+
+
+def _maintenance_lock_name(scope, source_id=None):
+    if scope == "download":
+        # Match our compiled source IDs. Reject Windows aliases and path syntax.
+        if (not isinstance(source_id, str)
+                or not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,99}", source_id)
+                or source_id.endswith(".")
+                or source_id.split(".", 1)[0] in {
+                    "con", "aux", "prn", "nul",
+                    *(f"{prefix}{i}" for prefix in ("com", "lpt") for i in range(1, 10))
+                }):
+            raise DownloadError("Invalid maintenance source identity")
+        return f"download-{source_id}.lock"
+    if not isinstance(scope, str) or scope not in _MAINTENANCE_SCOPES or source_id is not None:
+        raise DownloadError("Invalid maintenance lock scope")
+    return scope + ".lock"
+
+
+@contextmanager
+def _maintenance_lock(root, scope, *, source_id=None):
+    """Persistent coordination below an existing trusted local installation root.
+
+    Parent directories must remain stable. Never remove lock files on release.
+    This API is preparatory. Do not mix lock layouts for a live operation.
+    """
+    filename = _maintenance_lock_name(scope, source_id)
+    directory = Path(root)
+    if not _check_path(directory, directory=True):
+        raise DownloadError("Missing installation root")
+    for part in ("maintenance", ".locks"):
+        directory = directory / part
+        if not _check_path(directory, directory=True):
+            directory.mkdir(exist_ok=True)
+            if not _check_path(directory, directory=True):
+                raise DownloadError("Missing maintenance directory")
+    with _lock_file(directory / filename):
+        yield
+
+
+@contextmanager
+def _lock_file(lock):
+    """Shared nonblocking primitive. The caller validates the parent."""
     _check_path(lock)
     with lock.open("a+b") as handle:
         handle.seek(0)
