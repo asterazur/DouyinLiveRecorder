@@ -17,12 +17,9 @@ No unregistered or hash-mismatched binary is executed. A valid enrolled
 component is hashed before its runtime test, and is not reinstalled.
 Automatic enrollment is enabled in the pinned installer calls.
 
-Repair rechecks state under destination and publication locks before
-moving the exact component to a same-parent timestamped, non-replacing
-backup. No automatic deletion or rollback. The backup is preserved if
-replacement fails. Only one affected component is moved; other manifest
-records survive. Manual acceptance/enrollment and invalid-manifest recovery
-require separate explicit policy and are not implemented yet.
+Before repair moves an existing component, it rechecks the approved state
+under destination and publication locks. The verified replacement procedure
+below describes the swap and recovery.
 
 FFmpeg is prepared before Node. Choose an explicit catalogue source;
 default to GitHub 7z if a supplied extractor passes its pin, otherwise
@@ -276,15 +273,23 @@ its original path. This does not make the old compromised runtime safe
 to execute. Temporary replacement roots and collision-safe candidates
 may survive an interruption; normal startup never adopts their contents.
 
-Removed installations use the same UTC timestamp format as DLR_UI backups,
-with a deliberately different name: ffmpeg_removed--yyyyMMdd-HHmmss.fffnZ
-or node_removed--yyyyMMdd-HHmmss.fffnZ. Here fff is milliseconds and n is
-a single-digit collision counter (0 through 9). One timestamp is sampled;
-if all ten names exist, startup fails before the publication marker or
-old-directory rename, retaining the original and verified candidate.
-The rename itself never replaces an existing destination. No timestamp
-retry loop or automatic cleanup is performed. Older .backup-* directories
-remain ignored by Git and are not renamed or deleted.
+Preserve displaced components under maintenance/removed_dependencies/
+on the installation volume. Check each parent for unexpected file types or
+reparse points before the move. Keep the candidate and incomplete marker
+at the recorder root. An unsafe or inaccessible removal location stops the
+swap. Never fall back to copying or deleting a runtime.
+
+Use ffmpeg_removed--yyyyMMdd-HHmmss.fffnZ or node_removed--yyyyMMdd-HHmmss.fffnZ.
+Sample UTC once. The three f digits are milliseconds and n is the first
+free counter from 0 through 9. If all ten names exist, stop before marking
+or moving the original and retain the verified candidate.
+
+If activation fails, attempt a non-replacing rename back from the exact
+removal path. If another destination appears, preserve it and the displaced
+tree. Keep the marker even after successful restoration. A marked runtime
+requires repair before selection. If the destination is missing at restart,
+perform a fresh pinned install with protected readback. Never search removed
+trees or stale candidates for executable code. No automatic cleanup runs.
 
 runtime_dependency_removed reports component and removed_path only after
 the old directory has been displaced and remains at that path. It does
@@ -310,4 +315,4 @@ The source lock covers acquisition, consumption and successful cleanup.
 Failures in the consumer leave verified data available for retry.
 Only direct children of maintenance/archives may be selected manually
 from within maintenance. Automatic discovery uses this directory exclusively.
-Replacement backups are handled separately.
+Displaced dependencies remain in maintenance/removed_dependencies/.

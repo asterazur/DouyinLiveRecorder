@@ -200,7 +200,7 @@ class LocalArchiveTests(unittest.TestCase):
             download.assert_not_called()
             install.assert_not_called()
         self.assertEqual((dest / "keep").read_bytes(), b"original")
-        self.assertFalse(list(self.root.glob("ffmpeg_removed--*")))
+        self.assertFalse(list((self.root / "maintenance/removed_dependencies").glob("ffmpeg_removed--*")))
 
     @unittest.skipUnless(os.name == "nt", "Windows startup")
     def test_local_seven_zip_requires_extractor_no_fallback(self):

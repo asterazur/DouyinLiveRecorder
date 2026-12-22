@@ -4,3 +4,8 @@
 .dockerignore
 README.md
 LICENSE
+maintenance/
+.dependency-incomplete-*
+.dependency-replacement-*/
+ffmpeg_new*/
+node_new*/

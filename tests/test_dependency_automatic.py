@@ -21,6 +21,7 @@ class AutomaticTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
+        self.removals = self.root / "maintenance" / "removed_dependencies"
         (self.root / "config").mkdir()
         self.ffmpeg = self.root / "ffmpeg"
         self.node = self.root / "node"
@@ -101,8 +102,8 @@ class AutomaticTests(unittest.TestCase):
                 patch.object(ds, "reconstruct_pinned_component", return_value=None), \
                 patch.object(ds.ffmpeg_archive, "install_pinned_archive", side_effect=self.fake_install):
             self.assertEqual(self.prepare(), self.runtime)
-        self.assertEqual(len(list(self.root.glob("ffmpeg_removed--*"))), 1)
-        self.assertEqual(next(self.root.glob("ffmpeg_removed--*")) .joinpath("keep").read_bytes(),
+        self.assertEqual(len(list(self.removals.glob("ffmpeg_removed--*"))), 1)
+        self.assertEqual(next(self.removals.glob("ffmpeg_removed--*")).joinpath("keep").read_bytes(),
                          b"old")
 
     def test_damaged_enrolled_dependency_replaced_without_rebaseline(self):
@@ -113,7 +114,7 @@ class AutomaticTests(unittest.TestCase):
                 patch.object(ds.ffmpeg_archive, "install_pinned_archive", side_effect=self.fake_install):
             self.assertEqual(self.prepare(), self.runtime)
             reconstruct.assert_not_called()
-        self.assertEqual(next(self.root.glob("ffmpeg_removed--*")).joinpath("ffmpeg.exe").read_bytes(),
+        self.assertEqual(next(self.removals.glob("ffmpeg_removed--*")).joinpath("ffmpeg.exe").read_bytes(),
                          b"damaged")
 
     def test_missing_reference_acquired_before_rename(self):
@@ -154,7 +155,7 @@ class AutomaticTests(unittest.TestCase):
                 self.prepare()
         self.assertEqual((self.ffmpeg / "ffmpeg.exe").read_bytes(), b"damaged")
         self.assertEqual(self.manifest.read_bytes(), original)
-        self.assertFalse(list(self.root.glob("ffmpeg_removed--*")))
+        self.assertFalse(list(self.removals.glob("ffmpeg_removed--*")))
 
     def test_paused_acquisition_preserves_original_location(self):
         self.create("ffmpeg")

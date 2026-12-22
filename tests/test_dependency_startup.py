@@ -179,6 +179,7 @@ class WindowsCoordinatorTests(unittest.TestCase):
             n.assert_not_called()
         self.assertEqual(len(removed_paths), 1)
         self.assertEqual(removed_paths[0][0], "ffmpeg")
+        self.assertEqual(removed_paths[0][1].parent, self.root / "maintenance/removed_dependencies")
         self.assertEqual((removed_paths[0][1] / "ffmpeg.exe").read_bytes(), b"changed")
         self.assertEqual(di.load_manifest(self.root)["components"]["node"], node_record)
 
@@ -195,7 +196,7 @@ class WindowsCoordinatorTests(unittest.TestCase):
             f.assert_called_once()
             n.assert_not_called()
         self.assertEqual((self.root / "ffmpeg/ffmpeg.exe").read_bytes(), b"changed")
-        self.assertFalse(list(self.root.glob("ffmpeg_removed--*")))
+        self.assertFalse(list((self.root / "maintenance/removed_dependencies").glob("ffmpeg_removed--*")))
 
     @unittest.skipUnless(os.name == "nt", "Windows startup coordination")
     def test_paused_download_does_not_switch_source_or_continue(self):
@@ -236,7 +237,7 @@ class WindowsCoordinatorTests(unittest.TestCase):
                 ds.prepare_dependencies(self.root, authorize_repair=approve)
             f.assert_not_called()
         self.assertTrue(dest.is_dir())
-        self.assertFalse(list(self.root.glob("ffmpeg_removed--*")))
+        self.assertFalse(list((self.root / "maintenance/removed_dependencies").glob("ffmpeg_removed--*")))
 
     @unittest.skipUnless(os.name == "nt", "Windows startup coordination")
     def test_invalid_manifest_no_install_no_repair(self):
@@ -249,6 +250,44 @@ class WindowsCoordinatorTests(unittest.TestCase):
             f.assert_not_called()
             n.assert_not_called()
         self.assertEqual(path.read_bytes(), b"bad")
+
+    @unittest.skipUnless(os.name == "nt", "Windows startup")
+    def test_restart_after_gap_uses_pinned_install_and_leaves_both_trees(self):
+        self.enroll("node")
+        self.enroll("ffmpeg")
+        dest = self.root / "ffmpeg"
+        removed = self.root / "maintenance/removed_dependencies/ffmpeg_removed--20261208-125025.1690Z"
+        removed.parent.mkdir(parents=True)
+        di.begin_publication(dest, replacing=True)
+        dest.rename(removed)
+        candidate = self.root / "ffmpeg_new"
+        candidate.mkdir()
+        (candidate / "ffmpeg.exe").write_bytes(b"stale")
+        def install(*args, **kwargs):
+            self.assertTrue(di.publication_pending(dest))
+            self.select_ffmpeg.assert_not_called()
+            self.fake_ffmpeg(*args, **kwargs)
+        with patch.object(ds.ffmpeg_archive, "install_pinned_dependency", side_effect=install) as run:
+            self.assertEqual(ds.prepare_dependencies(self.root), self.runtime)
+            run.assert_called_once()
+        self.assertFalse(di.publication_pending(dest))
+        self.assertEqual((removed / "ffmpeg.exe").read_bytes(), b"fixture")
+        self.assertEqual((candidate / "ffmpeg.exe").read_bytes(), b"stale")
+
+    @unittest.skipUnless(os.name == "nt", "Windows startup")
+    def test_failed_restart_keeps_marker_and_stale_candidate(self):
+        dest = self.root / "ffmpeg"
+        di.begin_publication(dest)
+        candidate = self.root / "ffmpeg_new"
+        candidate.mkdir()
+        with patch.object(ds.ffmpeg_archive, "install_pinned_dependency",
+                          side_effect=DownloadPaused("fixture")):
+            with self.assertRaises(DownloadPaused):
+                ds.prepare_dependencies(self.root)
+        self.assertTrue(di.publication_pending(dest))
+        self.assertTrue(candidate.is_dir())
+        self.assertFalse(dest.exists())
+        self.select_ffmpeg.assert_not_called()
 
 
 if __name__ == "__main__":

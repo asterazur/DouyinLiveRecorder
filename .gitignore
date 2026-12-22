@@ -169,7 +169,12 @@ backup_config/
 # Persistent local recorder ownership lock (never package or unlink in use)
 .dlr-runtime.lock
 
-# Local dependency archives and resumable download state (never package)
+# Local runtime data and incomplete publications (never package)
+/maintenance/
+/.dependency-incomplete-ffmpeg
+/.dependency-incomplete-node
+
+# Keep private development leftovers out of version control
 /archives/
 /.dependency-cache/
 /.dependency-locks/

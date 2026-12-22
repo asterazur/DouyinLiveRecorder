@@ -22,6 +22,7 @@ class ReplacementTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
+        self.removals = self.root / "maintenance" / "removed_dependencies"
         (self.root / "config").mkdir()
         self.archive = self.root / "fixture.zip"
         self.archive.write_bytes(b"fixture")
@@ -73,6 +74,7 @@ class ReplacementTests(unittest.TestCase):
         self.assertEqual((removed / "ffmpeg.exe").read_bytes(), b"old")
         self.assertEqual((self.old / "ffmpeg.exe").read_bytes(), b"verified")
         self.assertEqual(self.removed_paths, [removed])
+        self.assertEqual(removed.parent, self.removals)
         self.assertRegex(removed.name, r"^ffmpeg_removed--[0-9]{8}-[0-9]{6}\.[0-9]{4}Z$")
         self.assertFalse((self.root / "ffmpeg_new").exists())
         self.assertFalse(di.publication_pending(self.old))
@@ -88,6 +90,7 @@ class ReplacementTests(unittest.TestCase):
         with patch.object(dr.node_archive, "install_pinned_archive",
                           side_effect=lambda archive, dest, **kw: self.make_stage(dest, self.source)):
             removed = self.replace()
+        self.assertEqual(removed.parent, self.removals)
         self.assertRegex(removed.name, r"^node_removed--[0-9]{8}-[0-9]{6}\.[0-9]{4}Z$")
         self.assertEqual((removed / "node.exe").read_bytes(), b"old")
         self.assertEqual((self.old / "node.exe").read_bytes(), b"verified")
@@ -95,8 +98,8 @@ class ReplacementTests(unittest.TestCase):
 
     def test_removal_timestamp_utc_milliseconds_and_collision_counter(self):
         fixed = datetime(2026, 12, 8, 12, 50, 25, 169987, tzinfo=timezone.utc)
-        existing = self.root / "ffmpeg_removed--20261208-125025.1690Z"
-        existing.mkdir()
+        existing = self.removals / "ffmpeg_removed--20261208-125025.1690Z"
+        existing.mkdir(parents=True)
         (existing / "keep").write_bytes(b"untouched")
         with patch.object(dr, "datetime") as clock:
             clock.now.return_value = fixed
@@ -109,8 +112,8 @@ class ReplacementTests(unittest.TestCase):
     def test_all_ten_removal_names_occupied_preserves_both(self):
         fixed = datetime(2026, 12, 8, 12, 50, 25, 169987, tzinfo=timezone.utc)
         for counter in range(10):
-            occupied = self.root / f"ffmpeg_removed--20261208-125025.169{counter}Z"
-            occupied.mkdir()
+            occupied = self.removals / f"ffmpeg_removed--20261208-125025.169{counter}Z"
+            occupied.mkdir(parents=True)
             (occupied / "keep").write_bytes(b"untouched")
         with patch.object(dr, "datetime") as clock:
             clock.now.return_value = fixed
@@ -121,7 +124,7 @@ class ReplacementTests(unittest.TestCase):
         self.assertEqual((self.root / "ffmpeg_new/ffmpeg.exe").read_bytes(), b"verified")
         self.assertFalse(di.publication_pending(self.old))
         self.assertFalse(self.removed_paths)
-        for occupied in self.root.glob("ffmpeg_removed--*"):
+        for occupied in self.removals.glob("ffmpeg_removed--*"):
             self.assertEqual((occupied / "keep").read_bytes(), b"untouched")
 
     def test_destination_appears_before_removal_rename(self):
@@ -138,7 +141,7 @@ class ReplacementTests(unittest.TestCase):
         self.assertEqual((self.root / "ffmpeg_new/ffmpeg.exe").read_bytes(), b"verified")
         self.assertTrue(di.publication_pending(self.old))
         self.assertFalse(self.removed_paths)
-        occupied = next(self.root.glob("ffmpeg_removed--*"))
+        occupied = next(self.removals.glob("ffmpeg_removed--*"))
         self.assertEqual((occupied / "keep").read_bytes(), b"untouched")
 
     def test_stage_failure_leaves_old_and_no_marker(self):
@@ -196,6 +199,8 @@ class ReplacementTests(unittest.TestCase):
         self.assertTrue((self.root / "ffmpeg_new").is_dir())
         self.assertTrue(di.publication_pending(self.old))
         self.assertIsNone(di.load_manifest(self.root))
+        self.assertFalse(self.removed_paths)
+        self.assertFalse(list(self.removals.iterdir()))
 
     def test_post_swap_enrollment_failure_preserves_both(self):
         with patch.object(dr, "enroll_pinned_component", side_effect=ArchiveError("fixture")):
@@ -215,6 +220,108 @@ class ReplacementTests(unittest.TestCase):
             self.replace(check_existing=check)
         self.assertEqual((self.old / "ffmpeg.exe").read_bytes(), b"old")
         self.assertFalse(di.publication_pending(self.old))
+
+    def test_removal_parent_file_stops_before_marker(self):
+        self.removals.parent.mkdir()
+        self.removals.write_bytes(b"keep")
+        with self.assertRaises(ArchiveError):
+            self.replace()
+        self.assertEqual(self.removals.read_bytes(), b"keep")
+        self.assertEqual((self.old / "ffmpeg.exe").read_bytes(), b"old")
+        self.assertFalse(di.publication_pending(self.old))
+        self.assertFalse(self.removed_paths)
+
+    def test_different_volume_refused_before_marker(self):
+        from types import SimpleNamespace
+        def inspect(path, **kwargs):
+            info = di._regular(path, **kwargs)
+            if path == self.removals:
+                return SimpleNamespace(st_dev=info.st_dev + 1)
+            return info
+        with patch.object(dr, "_regular", side_effect=inspect):
+            with self.assertRaisesRegex(ArchiveError, "installation volume"):
+                self.replace()
+        self.assertFalse(di.publication_pending(self.old))
+        self.assertEqual((self.old / "ffmpeg.exe").read_bytes(), b"old")
+
+    def test_parent_change_before_marker_preserves_original(self):
+        def report(event):
+            if event["phase"] == "replacement_verified":
+                self.removals.rmdir()
+                self.removals.write_bytes(b"keep")
+        with self.assertRaises(ArchiveError):
+            self.replace(progress=InstallProgress(report))
+        self.assertEqual(self.removals.read_bytes(), b"keep")
+        self.assertFalse(di.publication_pending(self.old))
+        self.assertEqual((self.old / "ffmpeg.exe").read_bytes(), b"old")
+
+    def test_occupied_runtime_blocks_restore_without_overwrite(self):
+        real = dr.publish_new
+        def publish(base, destination):
+            if base.name == "ffmpeg_new":
+                destination.mkdir()
+                (destination / "keep").write_bytes(b"unexpected")
+            return real(base, destination)
+        with patch.object(dr, "publish_new", side_effect=publish):
+            with self.assertRaisesRegex(ArchiveError, "destination already exists"):
+                self.replace()
+        self.assertEqual((self.old / "keep").read_bytes(), b"unexpected")
+        self.assertTrue(di.publication_pending(self.old))
+        self.assertEqual(len(self.removed_paths), 1)
+        removed = self.removed_paths[0]
+        self.assertEqual(removed.parent, self.removals)
+        self.assertEqual((removed / "ffmpeg.exe").read_bytes(), b"old")
+        self.assertTrue((self.root / "ffmpeg_new").is_dir())
+
+    def test_restore_failure_preserves_both_and_reports_exact_path(self):
+        real = dr.publish_new
+        attempted = []
+        def publish(base, destination):
+            if base.name == "ffmpeg_new":
+                raise ArchiveError("activation failed")
+            if base.parent == self.removals:
+                attempted.append(base)
+                raise OSError("restore failed")
+            return real(base, destination)
+        with patch.object(dr, "publish_new", side_effect=publish):
+            with self.assertRaisesRegex(ArchiveError, "activation failed"):
+                self.replace()
+        self.assertEqual(len(attempted), 1)
+        self.assertEqual(attempted, self.removed_paths)
+        self.assertEqual((attempted[0] / "ffmpeg.exe").read_bytes(), b"old")
+        self.assertFalse(self.old.exists())
+        self.assertTrue(di.publication_pending(self.old))
+        self.assertEqual((self.root / "ffmpeg_new/ffmpeg.exe").read_bytes(), b"verified")
+
+    def test_interrupt_between_renames_preserves_marker_and_both_trees(self):
+        real = dr.publish_new
+        class Interrupted(BaseException):
+            pass
+        def publish(base, destination):
+            if base.name == "ffmpeg_new":
+                raise Interrupted()
+            return real(base, destination)
+        with patch.object(dr, "publish_new", side_effect=publish):
+            with self.assertRaises(Interrupted):
+                self.replace()
+        self.assertFalse(self.old.exists())
+        self.assertTrue(di.publication_pending(self.old))
+        self.assertEqual(di.publication_marker(self.old).parent, self.root)
+        removed, = self.removals.iterdir()
+        self.assertEqual((removed / "ffmpeg.exe").read_bytes(), b"old")
+        self.assertEqual((self.root / "ffmpeg_new/ffmpeg.exe").read_bytes(), b"verified")
+
+    def test_no_root_fallback_or_old_layout_collision(self):
+        fixed = datetime(2026, 12, 8, 12, 50, 25, 169987, tzinfo=timezone.utc)
+        leftover = self.root / "ffmpeg_removed--20261208-125025.1690Z"
+        leftover.mkdir()
+        (leftover / "keep").write_bytes(b"untouched")
+        with patch.object(dr, "datetime") as clock:
+            clock.now.return_value = fixed
+            removed = self.replace()
+        self.assertEqual(removed, self.removals / leftover.name)
+        self.assertEqual((leftover / "keep").read_bytes(), b"untouched")
+        self.assertEqual((removed / "ffmpeg.exe").read_bytes(), b"old")
 
 
 if __name__ == "__main__":
