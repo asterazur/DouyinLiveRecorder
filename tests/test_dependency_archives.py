@@ -27,8 +27,8 @@ class ArchiveTests(unittest.TestCase):
             NODE_SOURCE.download, size=len(self.data),
             sha256=hashlib.sha256(self.data).hexdigest()))
         self.spec = self.source.download
-        self.cache = self.root / ".dependency-cache"
-        self.cache.mkdir()
+        self.cache = self.root / "maintenance" / ".cache"
+        self.cache.mkdir(parents=True)
         self.verified = self.cache / "archive.verified"
         self.verified.write_bytes(self.data)
         self.filename = "node-v24.22.0-win-x64.zip"

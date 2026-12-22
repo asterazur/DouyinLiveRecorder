@@ -6,6 +6,7 @@ extraction, executable invocation or third-party library requirements.
 ## API
 
 ```python
+from pathlib import Path
 from threading import Event
 from dependency_download import DownloadSpec, DownloadProgress, download
 
@@ -17,6 +18,7 @@ spec = DownloadSpec(
     36671021,
     {"github.com", "release-assets.githubusercontent.com"},
 )
+cache_dir = Path(installation_root) / "maintenance" / ".cache" / spec.source_id
 path = download(spec, cache_dir,
                 progress=DownloadProgress(print, pause, cancel))
 ```
@@ -25,11 +27,12 @@ The allowlist in the example is a candidate; actual live redirect hosts
 must be verified. Supply an independent trusted exact size and SHA-256.
 A digest from an untrusted download is not its own authentication.
 
-The caller chooses a dedicated local cache per exact source/asset inside
+Use maintenance/.cache/<source-id> for each pinned source inside
 a trusted installation directory, outside extraction staging. Do not use
 an arbitrary shared or network filesystem. The schema-2 cache contains:
 
-- download.lock: persistent OS lock file, never remove during operation.
+- The persistent lock is outside the cache at
+  maintenance/.locks/download-<source-id>.lock.
 - download_state.json: source identity, hashed canonical URL, pinned size
   and digest, mode, strong ETag and hashed effective HTTPS host/path.
 - blocks/000000.block etc.: persistent 1 MiB payloads (last may be smaller)

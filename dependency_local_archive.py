@@ -60,9 +60,11 @@ def identify_local_archive(root, name, value, *, progress=None):
             candidate = root / candidate
         info = _regular(candidate)
         path = candidate.resolve(strict=True)
+        maintenance = root / "maintenance"
+        if maintenance in path.parents and path.parent != maintenance / "archives":
+            raise ArchiveError("Place dependency archives outside managed maintenance trees")
         if any(path == root / item or root / item in path.parents
-               for item in ("node", "ffmpeg", ".dependency-cache",
-                            ".dependency-locks", "_internal", "Tools", "config")):
+               for item in ("node", "ffmpeg", "_internal", "Tools", "config")):
             raise ArchiveError("Place dependency archives outside managed installation trees")
         sources = FFMPEG_SOURCES if name == "ffmpeg" else (NODE_SOURCE,)
         source = next((s for s in sources if s.download.size == info.st_size), None)

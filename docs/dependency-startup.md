@@ -294,3 +294,17 @@ Manual enrollment accepts a space-separated list:
     python main.py --manual-dependency ffmpeg node
 The single-component and repeated-option forms remain valid; unknown
 or empty selections are errors. No persistent authorization is created.
+
+### Python maintenance ownership
+
+The recorder uses maintenance/.cache/<source-id> for resumable data.
+Persistent files under maintenance/.locks coordinate startup, archives,
+manifest updates, install-<component>, publish-<component> and
+download-<source-id>. Each name ends in .lock. A file alone indicates
+no ownership. Never remove these files during cleanup.
+
+The source lock covers acquisition, consumption and successful cleanup.
+Failures in the consumer leave verified data available for retry.
+Only direct children of maintenance/archives may be selected manually
+from within maintenance. Automatic archive discovery and replacement
+backups use their existing locations until their separate updates.

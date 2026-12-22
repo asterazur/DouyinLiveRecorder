@@ -10,7 +10,7 @@ import tempfile
 from urllib.parse import urlsplit
 
 from archive_extract import ArchiveError, ArchiveCancelled, _check, _report
-from dependency_download import _locked, _check_path
+from dependency_download import _maintenance_lock, _check_path
 from dependency_install import copy_and_verify, verify_file
 from dependency_integrity import _regular
 
@@ -71,9 +71,7 @@ def retain_download(root, spec, archive, *, progress=None):
         raise ArchiveError("Archive retention is supported only on Windows")
     root = Path(root)
     directory = root / "archives"
-    lock_root = root / ".dependency-locks"
-    _check_path(lock_root, directory=True)
-    with _locked(lock_root / "archives"):
+    with _maintenance_lock(root, "archives"):
         if not _check_path(directory, directory=True):
             directory.mkdir()
             _check_path(directory, directory=True)

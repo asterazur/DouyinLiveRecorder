@@ -187,15 +187,6 @@ def _check_path(path, directory=False):
     return True
 
 
-@contextmanager
-def _locked(directory):
-    directory.mkdir(parents=True, exist_ok=True)
-    _check_path(directory, directory=True)
-    # Keep every existing caller on its original identity until coordinated migration.
-    with _lock_file(directory / "download.lock"):
-        yield
-
-
 _MAINTENANCE_SCOPES = frozenset({
     "archives", "startup", "manifest", "install-ffmpeg", "install-node",
     "publish-ffmpeg", "publish-node",
@@ -224,20 +215,40 @@ def _maintenance_lock(root, scope, *, source_id=None):
     """Persistent coordination below an existing trusted local installation root.
 
     Parent directories must remain stable. Never remove lock files on release.
-    This API is preparatory. Do not mix lock layouts for a live operation.
     """
     filename = _maintenance_lock_name(scope, source_id)
+    directory = _directory_chain(root, "maintenance", ".locks")
+    with _lock_file(directory / filename):
+        yield
+
+
+def _directory_chain(root, *parts):
     directory = Path(root)
     if not _check_path(directory, directory=True):
         raise DownloadError("Missing installation root")
-    for part in ("maintenance", ".locks"):
+    for part in parts:
         directory = directory / part
         if not _check_path(directory, directory=True):
             directory.mkdir(exist_ok=True)
             if not _check_path(directory, directory=True):
                 raise DownloadError("Missing maintenance directory")
-    with _lock_file(directory / filename):
-        yield
+    return directory
+
+
+def _cache_root(root):
+    return _directory_chain(root, "maintenance", ".cache")
+
+
+@contextmanager
+def _cache_owner(spec, directory):
+    """Own one canonical source directory through consumption and cleanup."""
+    root = directory.parents[2] if len(directory.parents) >= 3 else None
+    if root is None or directory.parent != root / "maintenance" / ".cache":
+        raise DownloadError("Expected maintenance/.cache/<source-id>")
+    if directory.name != spec.source_id:
+        raise DownloadError("Cache directory does not match the pinned source")
+    with _maintenance_lock(root, "download", source_id=spec.source_id):
+        yield _directory_chain(root, "maintenance", ".cache", spec.source_id)
 
 
 @contextmanager
@@ -768,12 +779,12 @@ def _download_locked(spec, directory, progress, restart):
 
 @contextmanager
 def _verified_cache(spec, cache_directory, *, progress=None, restart=False):
-    """Keep the original OS lock through the consumer's use of the archive."""
+    """Keep the named source lock through the consumer's use of the archive."""
     progress = progress if progress is not None else DownloadProgress()
     directory = Path(cache_directory).absolute()
     with ExitStack() as stack:
         try:
-            stack.enter_context(_locked(directory))
+            directory = stack.enter_context(_cache_owner(spec, directory))
             verified = _download_locked(spec, directory, progress, restart)
         except DownloadPaused:
             progress.report("paused", progress.committed, spec.size, force=True)
@@ -797,7 +808,7 @@ def _verified_cache(spec, cache_directory, *, progress=None, restart=False):
 def download(spec, cache_directory, *, progress=None, restart=False):
     """Return verified archive; never extract or execute it.
 
-    Dedicated trusted local cache per asset/source. Consumers must reverify
+    Use maintenance/.cache/<source-id> under a trusted local root. Consumers must reverify
     the returned file in private installation staging. Use consume_verified
     when ownership must extend through installation and cleanup.
     """

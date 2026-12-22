@@ -26,8 +26,8 @@ class CoordinationTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.cache_root = self.root / "cache"
-        self.cache_root.mkdir()
+        self.cache_root = self.root / "maintenance" / ".cache"
+        self.cache_root.mkdir(parents=True)
         self.destination = self.root / "ffmpeg"
         self.payload = b"pinned test data"
         self.spec = dl.DownloadSpec("test-source", "https://example.test/asset",
@@ -73,25 +73,23 @@ class CoordinationTests(unittest.TestCase):
         with patch.object(dl, "_discard", side_effect=discard):
             result = self.consume(consume)
         self.assertEqual(result, dl.CacheConsumption("published", False))
-        self.assertEqual({p.name for p in self.cache.iterdir()}, {"download.lock"})
-        with dl._locked(self.cache):
+        self.assertEqual({p.name for p in self.cache.iterdir()}, set())
+        with dl._maintenance_lock(self.root, "download", source_id=self.spec.source_id):
             pass
 
     def test_consumer_failure_and_cancel_retain_cache(self):
         for error in (ArchiveError("test"), ArchiveCancelled("test"),
                       dl.DownloadCancelled("consumer test"), OSError("test")):
             before = {p.relative_to(self.cache): p.read_bytes()
-                      for p in self.cache.rglob("*") if p.is_file()
-                      and p.name != "download.lock"}
+                      for p in self.cache.rglob("*") if p.is_file()}
             def fail(path):
                 raise error
             with self.subTest(error=type(error)), self.assertRaises(type(error)):
                 self.consume(fail)
             after = {p.relative_to(self.cache): p.read_bytes()
-                     for p in self.cache.rglob("*") if p.is_file()
-                     and p.name != "download.lock"}
+                     for p in self.cache.rglob("*") if p.is_file()}
             self.assertEqual(before, after)
-        with dl._locked(self.cache):
+        with dl._maintenance_lock(self.root, "download", source_id=self.spec.source_id):
             pass
 
     def test_cache_cleanup_failure_is_success_warning(self):
@@ -119,7 +117,7 @@ class CoordinationTests(unittest.TestCase):
             dl.consume_verified(self.spec, self.cache,
                 lambda path: self.fail("Consumer called"),
                 progress=dl.DownloadProgress(cancel_event=event))
-        self.assertEqual({p.name for p in self.cache.iterdir()}, {"download.lock"})
+        self.assertEqual({p.name for p in self.cache.iterdir()}, set())
 
     @unittest.skipUnless(os.name == "nt", "Windows destination publication")
     def test_destination_busy_precedes_cache_access(self):
@@ -144,7 +142,7 @@ class CoordinationTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "Windows destination publication")
     def test_cache_busy_releases_destination(self):
-        with dl._locked(self.cache):
+        with dl._maintenance_lock(self.root, "download", source_id=self.spec.source_id):
             with self.assertRaises(dl.CacheBusy):
                 inst.install_cached(self.spec, self.cache_root,
                     self.destination, lambda *args: self.fail())
@@ -184,7 +182,7 @@ class CoordinationTests(unittest.TestCase):
                                                          False, False))
         self.assertEqual({p.name for p in self.destination.iterdir()}, set(files))
         self.assertEqual({p.name for p in (self.cache_root / spec.source_id).iterdir()},
-                         {"download.lock"})
+                         set())
         self.assertTrue(self.archive.is_file())  # different source untouched
 
     @unittest.skipUnless(os.name == "nt", "Windows destination publication")

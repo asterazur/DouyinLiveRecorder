@@ -18,7 +18,7 @@ import tempfile
 import time
 
 from archive_extract import ArchiveError, ArchiveCancelled, _check, _report
-from dependency_download import CacheBusy, _check_path, _locked, consume_verified
+from dependency_download import CacheBusy, _check_path, _maintenance_lock, consume_verified
 from dependency_integrity import begin_publication, finish_publication, publication_pending
 
 
@@ -243,11 +243,9 @@ class DestinationBusy(ArchiveError):
 
 @contextmanager
 def _destination_lock(destination):
-    lock_root = destination.parent / ".dependency-locks"
-    _check_path(lock_root, directory=True)
     with ExitStack() as stack:
         try:
-            stack.enter_context(_locked(lock_root / destination.name.lower()))
+            stack.enter_context(_maintenance_lock(destination.parent, "install-" + destination.name.lower()))
         except CacheBusy:
             raise DestinationBusy("Dependency installation destination busy") from None
         yield
@@ -257,11 +255,9 @@ def _destination_lock(destination):
 def _publication_lock(destination):
     # Separate from the outer destination lock so standalone pinned installs
     # cannot race the publication/readback of a coordinated install.
-    lock_root = destination.parent / ".dependency-locks"
-    _check_path(lock_root, directory=True)
     with ExitStack() as stack:
         try:
-            stack.enter_context(_locked(lock_root / ("publish-" + destination.name.lower())))
+            stack.enter_context(_maintenance_lock(destination.parent, "publish-" + destination.name.lower()))
         except CacheBusy:
             raise DestinationBusy("Dependency publication busy") from None
         yield
@@ -299,17 +295,13 @@ def install_cached(spec, cache_root, destination, install, *,
             raise ArchiveError("Destination parent must be an existing directory")
         destination = parent / destination.name
         cache_root = Path(cache_root).absolute()
-        if not _check_path(cache_root, directory=True):
+        if cache_root != parent / "maintenance" / ".cache":
+            raise ArchiveError("Use the separate maintenance/.cache directory")
+        if not (_check_path(parent / "maintenance", directory=True)
+                and _check_path(cache_root, directory=True)):
             raise ArchiveError("Dedicated cache root must already exist")
-        cache_root = cache_root.resolve(strict=True)
     except OSError:
         raise ArchiveError("Dependency installation root unavailable") from None
-    lock_root = parent / ".dependency-locks"
-    if (cache_root == destination or destination in cache_root.parents
-            or cache_root in destination.parents
-            or cache_root == lock_root or lock_root in cache_root.parents
-            or cache_root in lock_root.parents):
-        raise ArchiveError("Cache root must be separate from destination and locks")
     with _destination_lock(destination):
         _check(install_progress)
         if os.path.lexists(destination):

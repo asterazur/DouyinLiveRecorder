@@ -51,7 +51,8 @@ class DownloadTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.cache = Path(self.tmp.name) / "cache"
+        self.root = Path(self.tmp.name)
+        self.cache = self.root / "maintenance" / ".cache" / "gyan-test-7z"
         self.blocks = self.cache / "blocks"
         self.verified = self.cache / "archive.verified"
         self.state = self.cache / "download_state.json"
@@ -233,8 +234,8 @@ class DownloadTests(unittest.TestCase):
         self.seed()
         spec = d.DownloadSpec("other", URL, self.spec.sha256, self.spec.size, HOSTS)
         with self.assertRaises(d.RestartRequired):
-            d.download(spec, self.cache, restart=True)
-        self.assertTrue((self.blocks / "000000.block").exists())
+            d.download(spec, self.cache.rename(self.cache.parent / spec.source_id), restart=True)
+        self.assertTrue((self.cache.parent / "other/blocks/000000.block").exists())
         self.open.assert_not_called()
 
     def test_wrong_asset_with_missing_metadata_not_discarded(self):
@@ -242,8 +243,8 @@ class DownloadTests(unittest.TestCase):
         self.state.unlink()
         spec = d.DownloadSpec("other", URL, self.spec.sha256, self.spec.size, HOSTS)
         with self.assertRaises(d.RestartRequired):
-            d.download(spec, self.cache, restart=True)
-        self.assertTrue((self.blocks / "000000.block").exists())
+            d.download(spec, self.cache.rename(self.cache.parent / spec.source_id), restart=True)
+        self.assertTrue((self.cache.parent / "other/blocks/000000.block").exists())
 
     def test_conflicting_block_identities_rejected(self):
         state = self.seed()
@@ -354,7 +355,7 @@ class DownloadTests(unittest.TestCase):
         self.assertTrue((self.blocks / "000000.block").exists())
 
     def test_cache_lock_refuses_second_writer(self):
-        with d._locked(self.cache):
+        with d._maintenance_lock(self.root, "download", source_id=self.spec.source_id):
             with self.assertRaises(d.CacheBusy):
                 self.run_download()
         self.open.assert_not_called()
@@ -404,7 +405,7 @@ class DownloadTests(unittest.TestCase):
         self.assertEqual(self.open.call_count, 2)
 
     def test_previous_sequential_cache_reprobes_after_restart(self):
-        self.cache.mkdir()
+        self.cache.mkdir(parents=True)
         state = {**d._identity(self.spec), "mode": "sequential",
                  "etag": None, "resource": d._resource_id(URL)}
         self.state.write_text(json.dumps(state), encoding="utf-8")

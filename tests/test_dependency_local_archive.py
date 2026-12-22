@@ -89,6 +89,18 @@ class LocalArchiveTests(unittest.TestCase):
         with self.assertRaisesRegex(ArchiveError, "managed"):
             la.identify_local_archive(self.root, "node", path)
 
+    def test_only_flat_retained_files_allowed_inside_maintenance(self):
+        for folder in (".cache", ".locks", "backup_core", "removed_dependencies",
+                       "archives/nested", "archives"):
+            path = self.root / "maintenance" / folder / "fixture.zip"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(self.nodezip.read_bytes())
+            if folder == "archives":
+                la.identify_local_archive(self.root, "node", path)
+            else:
+                with self.assertRaisesRegex(ArchiveError, "managed"):
+                    la.identify_local_archive(self.root, "node", path)
+
     def test_cancel_before_archive_verification(self):
         stop = threading.Event()
         stop.set()
@@ -144,6 +156,7 @@ class LocalArchiveTests(unittest.TestCase):
             df.assert_not_called()
             dn.assert_not_called()
         self.assertFalse((self.root / ".dependency-cache").exists())
+        self.assertFalse((self.root / "maintenance" / ".cache").exists())
         self.assertEqual([p.read_bytes() for p in (self.ffzip, self.nodezip)], originals)
 
     @unittest.skipUnless(os.name == "nt", "Windows startup")
@@ -172,6 +185,7 @@ class LocalArchiveTests(unittest.TestCase):
             df.assert_not_called()
             dn.assert_not_called()
         self.assertFalse((self.root / ".dependency-cache").exists())
+        self.assertFalse((self.root / "maintenance" / ".cache").exists())
 
     @unittest.skipUnless(os.name == "nt", "Windows startup")
     def test_bad_local_archive_never_downloads_or_removes_existing(self):

@@ -80,14 +80,12 @@ class MaintenanceLocks(unittest.TestCase):
             with d._maintenance_lock(self.root, "archives"):
                 self.fail("unsafe lock")
 
-    def test_legacy_identity(self):
-        directory = self.root / ".dependency-locks" / "archives"
-        with d._locked(directory):
-            self.assertTrue((directory / "download.lock").is_file())
-            with self.assertRaises(d.CacheBusy):
-                with d._lock_file(directory / "download.lock"):
-                    self.fail("legacy lock bypassed")
-        self.assertFalse(self.locks.parent.exists())
+    def test_single_archive_lock_identity(self):
+        with d._maintenance_lock(self.root, "archives"):
+            with self.assertRaises(d.CacheBusy), d._lock_file(self.locks / "archives.lock"):
+                self.fail("archive lock bypassed")
+        self.assertEqual(list(self.root.iterdir()), [self.locks.parent])
+        self.assertEqual(list(self.locks.iterdir()), [self.locks / "archives.lock"])
 
     def test_other_process(self):
         code = """

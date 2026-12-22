@@ -9,7 +9,7 @@ from pathlib import Path
 import tempfile
 
 from archive_extract import ArchiveError, _check
-from dependency_download import _locked, _check_path
+from dependency_download import _maintenance_lock
 from dependency_integrity import (
     MANIFEST_NAME, MAX_MANIFEST, _regular, open_manifest, load_manifest,
     save_manifest, inventory_tree, require_inventory, publication_pending,
@@ -68,9 +68,7 @@ def prepare_manifest(root, *, authorize_recovery=None, progress=None):
         if authorize_recovery is None or authorize_recovery(error) is not True:
             raise ArchiveError("Invalid dependency integrity manifest: " + error)
     _check(progress)
-    lock_root = root / ".dependency-locks"
-    _check_path(lock_root, directory=True)
-    with _locked(lock_root / "manifest"):
+    with _maintenance_lock(root, "manifest"):
         _check(progress)
         if _manifest_state(root) != state:
             raise ArchiveError("Integrity manifest changed; fresh approval required")
@@ -135,9 +133,7 @@ def enroll_manual(root, name, *, select, progress=None):
         "verified_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "inventory": observed,
     }
-    lock_root = root / ".dependency-locks"
-    _check_path(lock_root, directory=True)
-    with _locked(lock_root / "manifest"):
+    with _maintenance_lock(root, "manifest"):
         _check(progress)
         if publication_pending(destination) or load_manifest(root) != baseline:
             raise ArchiveError("Dependency state changed during manual enrollment")

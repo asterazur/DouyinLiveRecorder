@@ -23,7 +23,6 @@ class RecoveryTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         (self.root / "config").mkdir()
-        (self.root / ".dependency-locks").mkdir()
         self.manifest_path = self.root / "config" / di.MANIFEST_NAME
         self.node = self.root / "node"
         self.ffmpeg = self.root / "ffmpeg"

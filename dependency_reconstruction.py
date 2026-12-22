@@ -11,7 +11,7 @@ import tempfile
 import zipfile
 
 from archive_extract import ArchiveError, ArchiveCancelled, _check, _report
-from dependency_download import _locked, _check_path
+from dependency_download import _maintenance_lock
 from dependency_install import (_destination_lock, _publication_lock,
                                 copy_and_verify, verify_file)
 from dependency_integrity import (_regular, load_manifest, save_manifest,
@@ -128,9 +128,7 @@ def reconstruct_pinned_component(root, name, archive, source, *,
             "verified_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "inventory": reference,
         }
-        lock_root = root / ".dependency-locks"
-        _check_path(lock_root, directory=True)
-        with _locked(lock_root / "manifest"):
+        with _maintenance_lock(root, "manifest"):
             _check(progress)
             if publication_pending(destination) or load_manifest(root) != baseline:
                 raise ArchiveError("Dependency reference state changed during reconstruction")

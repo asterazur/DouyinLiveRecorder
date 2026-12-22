@@ -24,7 +24,6 @@ class ReconstructionTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         (self.root / "config").mkdir()
-        (self.root / ".dependency-locks").mkdir()
         self.archive = self.root / "reference.zip"
         data = b"trusted archive fixture"
         self.archive.write_bytes(data)

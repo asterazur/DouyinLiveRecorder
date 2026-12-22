@@ -11,7 +11,7 @@ from pathlib import Path
 
 from archive_extract import ArchiveError, ArchiveCancelled, _check, _report
 from dependency_download import (DownloadProgress, DownloadError, _check_path,
-                                 _locked, consume_verified)
+                                 _maintenance_lock, _cache_root, consume_verified)
 from dependency_install import InstallProgress, _destination_lock, _publication_lock, verify_file
 from dependency_integrity import (load_manifest, publication_pending,
                                   verify_dependency_inventory)
@@ -193,8 +193,7 @@ def prepare_dependencies(root, *, authorize_repair=None, ffmpeg_source=None,
     # Authenticate before doing anything destructive or downloading.
     if authorize_manifest_recovery is None:
         load_manifest(root)
-    lock_root = _safe_directory(root / ".dependency-locks")
-    with _locked(lock_root / "startup"):
+    with _maintenance_lock(root, "startup"):
         _check(initial)
         _safe_directory(root / "config")
         preserved = prepare_manifest(
@@ -265,7 +264,7 @@ def prepare_dependencies(root, *, authorize_repair=None, ffmpeg_source=None,
                     cache = None
                 else:
                     source = _source(ffmpeg_source, extractor, check) if name == "ffmpeg" else None
-                    cache = _safe_directory(root / ".dependency-cache")
+                    cache = _cache_root(root)
             _check(check)
             install = progress(name, "install")
             callback = None if on_progress is None else (

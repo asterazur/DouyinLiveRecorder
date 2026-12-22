@@ -133,7 +133,7 @@ class NodeTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "Windows publication")
     def test_postpublication_failure_retains_cache_and_destination(self):
-        cache_root = self.root / "cache"
+        cache_root = self.root / "maintenance" / ".cache"
         cache = cache_root / self.source.download.source_id
         cache.mkdir(parents=True)
         spec = self.source.download
@@ -156,7 +156,7 @@ class NodeTests(unittest.TestCase):
         self.assertNotIn("completed", events)
         self.assertTrue(inst.publication_pending(self.dest))
         self.assertFalse(list(self.root.glob(".node-stage-*")))
-        with inst._destination_lock(self.dest), dl._locked(cache):
+        with inst._destination_lock(self.dest), dl._maintenance_lock(self.root, "download", source_id=spec.source_id):
             pass
 
     def test_probe_environment_not_inherited(self):

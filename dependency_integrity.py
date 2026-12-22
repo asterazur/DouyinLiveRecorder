@@ -15,7 +15,7 @@ import stat
 import tempfile
 
 from archive_extract import ArchiveError, ArchiveCancelled, _check, _report
-from dependency_download import _atomic_replace, _check_path, _locked, DownloadError
+from dependency_download import _atomic_replace, _maintenance_lock, DownloadError
 
 MANIFEST_NAME = "DLR_Integrity.dat"
 MAGIC = b"DLRINT\x01"
@@ -281,9 +281,7 @@ def enroll_pinned_component(destination, *, version, source, inventory):
     try:
         # config must already exist; the startup coordinator owns its creation.
         _regular(root / "config", directory=True)
-        lock_root = root / ".dependency-locks"
-        _check_path(lock_root, directory=True)
-        with _locked(lock_root / "manifest"):
+        with _maintenance_lock(root, "manifest"):
             manifest = load_manifest(root)
             if manifest is None:
                 manifest = {"schema": 1, "components": {}}

@@ -52,7 +52,7 @@ class CoreIntegrityTests(unittest.TestCase):
 
     def test_mutable_and_independent_components_excluded(self):
         for name in ("config", "DLR_UI", "node", "ffmpeg", "logs", "downloads",
-                     "backup_config", ".dependency-cache"):
+                     "backup_config", "maintenance"):
             folder = self.root / name
             folder.mkdir()
             (folder / "changed.dll").write_bytes(b"not DLR core")

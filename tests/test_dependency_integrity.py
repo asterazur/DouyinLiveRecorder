@@ -151,11 +151,11 @@ class IntegrityTests(unittest.TestCase):
         self.assertTrue(di.publication_pending(dest))
 
     def test_manifest_lock_conflict_refused(self):
-        from dependency_download import _locked
+        from dependency_download import _maintenance_lock
         dest = self.root / "ffmpeg"
         di.begin_publication(dest)
         dest.mkdir()
-        with _locked(self.root / ".dependency-locks" / "manifest"):
+        with _maintenance_lock(self.root, "manifest"):
             with self.assertRaisesRegex(ArchiveError, "enrollment failed"):
                 self.enroll(dest, di.inventory_tree(dest))
         self.assertIsNone(di.load_manifest(self.root))
