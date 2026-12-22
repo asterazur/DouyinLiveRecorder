@@ -21,7 +21,7 @@ class ArchiveTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
-        self.directory = self.root / "archives"
+        self.directory = self.root / "maintenance" / "archives"
         self.data = b"fixture pinned archive"
         self.source = replace(NODE_SOURCE, download=replace(
             NODE_SOURCE.download, size=len(self.data),
@@ -138,6 +138,162 @@ class ArchiveTests(unittest.TestCase):
             with self.assertRaisesRegex(ArchiveError, "fixture"):
                 install_cached(self.spec, self.cache, self.root / "node",
                                lambda *args: self.fail("install"), retain_archive=True)
+        self.assertEqual(self.verified.read_bytes(), self.data)
+
+
+    def test_root_level_archives_ignored(self):
+        obsolete = self.root / "archives"
+        obsolete.mkdir()
+        (obsolete / self.filename).write_bytes(self.data)
+        self.assertIsNone(archives.find_archive(self.root, (self.source,)))
+        self.assertFalse(self.directory.exists())
+
+    def test_unsafe_maintenance_refused(self):
+        root = self.root / "other"
+        root.mkdir()
+        (root / "maintenance").write_bytes(b"keep")
+        with self.assertRaises(ArchiveError):
+            archives.find_archive(root, (self.source,))
+
+    def test_preference_and_duplicate_pins(self):
+        self.directory.mkdir()
+        (self.directory / "aaa").write_bytes(b"x" * len(self.data))
+        (self.directory / "zzz").write_bytes(self.data)
+        other = replace(self.source, download=replace(
+            self.spec, sha256=hashlib.sha256(b"x" * len(self.data)).hexdigest()))
+        with patch.object(archives, "verify_file", wraps=inst.verify_file) as check:
+            result = archives.find_archive(self.root, (self.source, self.source, other))
+        self.assertEqual(result, (self.directory / "zzz", self.source))
+        self.assertEqual(check.call_count, 2)
+        (self.directory / "zzz").unlink()
+        with patch.object(archives, "verify_file", wraps=inst.verify_file) as check:
+            result = archives.find_archive(self.root, (self.source, self.source, other))
+        self.assertEqual(result, (self.directory / "aaa", other))
+        self.assertEqual(check.call_count, 2)
+
+    def test_read_failure_is_not_a_miss(self):
+        self.directory.mkdir()
+        (self.directory / "candidate").write_bytes(self.data)
+        for error in (PermissionError(), FileNotFoundError(), ArchiveError("short read")):
+            with patch.object(archives, "verify_file", side_effect=error):
+                with self.assertRaisesRegex(ArchiveError, "Could not verify"):
+                    archives.find_archive(self.root, (self.source,))
+
+    def test_unreadable_then_valid(self):
+        self.directory.mkdir()
+        for name in ("a", "b"):
+            (self.directory / name).write_bytes(self.data)
+        def verify(path, *args, **kwargs):
+            if path.name == "a":
+                raise PermissionError()
+            inst.verify_file(path, *args, **kwargs)
+        with patch.object(archives, "verify_file", side_effect=verify):
+            match = archives.find_archive(self.root, (self.source,))
+        self.assertEqual(match[0], self.directory / "b")
+
+    def test_cancel_after_match(self):
+        self.directory.mkdir()
+        (self.directory / "copy").write_bytes(self.data)
+        stop = threading.Event()
+        def report(event):
+            if event["phase"] == "retained_archive_verified":
+                stop.set()
+        with self.assertRaises(ArchiveCancelled):
+            archives.find_archive(self.root, (self.source,), progress=InstallProgress(report, stop))
+
+    def test_offline_placeholder_never_opened(self):
+        from types import SimpleNamespace
+        self.directory.mkdir()
+        path = self.directory / "offline"
+        path.write_bytes(self.data)
+        original = Path.lstat
+        def stat(item, *args, **kwargs):
+            info = original(item, *args, **kwargs)
+            if item == path:
+                return SimpleNamespace(st_mode=info.st_mode, st_size=info.st_size,
+                                       st_nlink=1, st_file_attributes=0x1000)
+            return info
+        with patch.object(Path, "lstat", stat), patch.object(archives, "verify_file") as verify:
+            with self.assertRaises(ArchiveError):
+                archives.find_archive(self.root, (self.source,))
+            verify.assert_not_called()
+
+    @unittest.skipUnless(os.name == "nt", "Windows archive publication")
+    def test_renamed_copy_rechecked_under_lock(self):
+        from dependency_download import CacheBusy, _maintenance_lock
+        self.directory.mkdir()
+        renamed = self.directory / "completely renamed"
+        self.assertIsNone(archives.find_archive(self.root, (self.source,)))
+        renamed.write_bytes(self.data)
+        def verify(*args, **kwargs):
+            with self.assertRaises(CacheBusy), _maintenance_lock(self.root, "archives"):
+                self.fail("writer lock missing")
+            return inst.verify_file(*args, **kwargs)
+        with patch.object(archives, "verify_file", side_effect=verify), \
+                patch.object(archives, "copy_and_verify", side_effect=AssertionError("copied")):
+            result = archives.retain_download(self.root, self.spec, self.verified)
+        self.assertEqual(result, renamed)
+        self.assertEqual(list(self.directory.iterdir()), [renamed])
+
+    @unittest.skipUnless(os.name == "nt", "Windows archive publication")
+    def test_suffix_gap_does_not_duplicate(self):
+        self.directory.mkdir()
+        (self.directory / self.filename).write_bytes(b"keep")
+        canonical = Path(self.filename)
+        retained = self.directory / f"{canonical.stem}-{self.spec.sha256[:12]}-009.zip"
+        retained.write_bytes(self.data)
+        self.assertEqual(archives.retain_download(self.root, self.spec, self.verified), retained)
+        self.assertEqual(len(list(self.directory.iterdir())), 2)
+
+    @unittest.skipUnless(os.name == "nt", "Windows archive publication")
+    def test_busy_writer_refused(self):
+        from dependency_download import CacheBusy, _maintenance_lock
+        with _maintenance_lock(self.root, "archives"), self.assertRaises(CacheBusy):
+            archives.retain_download(self.root, self.spec, self.verified)
+        self.assertFalse(self.directory.exists())
+        self.assertEqual(self.verified.read_bytes(), self.data)
+
+    @unittest.skipUnless(os.name == "nt", "Windows archive publication")
+    def test_unreadable_match_blocks_publication(self):
+        self.directory.mkdir()
+        retained = self.directory / "renamed"
+        retained.write_bytes(self.data)
+        with patch.object(archives, "verify_file", side_effect=PermissionError()):
+            with self.assertRaises(ArchiveError):
+                archives.retain_download(self.root, self.spec, self.verified)
+        self.assertEqual(list(self.directory.iterdir()), [retained])
+        self.assertEqual(self.verified.read_bytes(), self.data)
+
+    @unittest.skipUnless(os.name == "nt", "Windows archive publication")
+    def test_private_stage_failure_preserves_cache(self):
+        with patch.object(archives.os, "fsync", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                archives.retain_download(self.root, self.spec, self.verified)
+        self.assertEqual(self.verified.read_bytes(), self.data)
+        self.assertFalse(list(self.directory.iterdir()))
+
+    @unittest.skipUnless(os.name == "nt", "Windows archive publication")
+    def test_collision_at_rename_is_not_replaced(self):
+        target = self.directory / self.filename
+        def collide(path, *args, **kwargs):
+            inst.verify_file(path, *args, **kwargs)
+            if path.name == "archive.partial":
+                target.write_bytes(b"keep")
+        with patch.object(archives, "verify_file", side_effect=collide):
+            with self.assertRaises(FileExistsError):
+                archives.retain_download(self.root, self.spec, self.verified)
+        self.assertEqual(target.read_bytes(), b"keep")
+        self.assertEqual(self.verified.read_bytes(), self.data)
+
+    @unittest.skipUnless(os.name == "nt", "Windows archive publication")
+    def test_failed_readback_preserves_source(self):
+        def readback(path, *args, **kwargs):
+            if path.parent == self.directory:
+                raise ArchiveError("readback")
+            inst.verify_file(path, *args, **kwargs)
+        with patch.object(archives, "verify_file", side_effect=readback):
+            with self.assertRaisesRegex(ArchiveError, "readback"):
+                archives.retain_download(self.root, self.spec, self.verified)
         self.assertEqual(self.verified.read_bytes(), self.data)
 
 

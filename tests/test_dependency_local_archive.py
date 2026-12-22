@@ -161,8 +161,8 @@ class LocalArchiveTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "Windows startup")
     def test_retained_archives_used_before_network(self):
-        folder = self.root / "archives"
-        folder.mkdir()
+        folder = self.root / "maintenance" / "archives"
+        folder.mkdir(parents=True)
         ff = folder / "renamed ffmpeg"
         node = folder / "renamed node"
         ff.write_bytes(self.ffzip.read_bytes())
@@ -211,6 +211,19 @@ class LocalArchiveTests(unittest.TestCase):
                 ds.prepare_dependencies(self.root)
             download.assert_not_called()
             install.assert_not_called()
+
+
+    @unittest.skipUnless(os.name == "nt", "Windows startup")
+    def test_retained_access_failure_or_cancel_never_downloads(self):
+        for error in (ArchiveError("unreadable"), ArchiveCancelled("stop"), PermissionError()):
+            with patch.object(ds, "find_archive", side_effect=error), \
+                    patch.object(ds.ffmpeg_archive, "install_pinned_dependency") as download, \
+                    patch.object(ds, "consume_verified") as consume:
+                with self.assertRaises(type(error)):
+                    ds.prepare_dependencies(self.root)
+                download.assert_not_called()
+                consume.assert_not_called()
+                self.assertFalse((self.root / "maintenance/.cache").exists())
 
 
 if __name__ == "__main__":

@@ -114,6 +114,10 @@ def copy_and_verify(reader, output, expected, *, length=None, deadline=None,
     return total
 
 
+class FileDigestMismatch(ArchiveError):
+    """Complete readable file of the requested length, but different bytes."""
+
+
 def verify_file(path, size, expected, *, progress=None):
     """Check a regular, single-link file in trusted private staging."""
     info = path.lstat()
@@ -134,8 +138,10 @@ def verify_file(path, size, expected, *, progress=None):
                 raise ArchiveError("Pinned dependency file size mismatch")
             digest.update(data)
     _check(progress)
-    if done != size or digest.hexdigest() != expected:
-        raise ArchiveError("Pinned dependency file SHA-256 mismatch")
+    if done != size:
+        raise ArchiveError("Pinned dependency file size mismatch")
+    if digest.hexdigest() != expected:
+        raise FileDigestMismatch("Pinned dependency file SHA-256 mismatch")
 
 
 def check_amd64_pe(path, *, dll=False):

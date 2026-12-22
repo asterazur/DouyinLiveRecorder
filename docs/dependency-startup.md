@@ -88,11 +88,12 @@ In config/config.ini:
     ffmpeg_archive = D:\Dependency archives\ffmpeg-9.1-essentials_build.7z
     node_archive = D:\Dependency archives\node-v24.22.0-win-x64.zip
 
-Either value may be empty (automatic download for that dependency).
+Leave a value empty to use automatic local discovery and cache lookup
+before network acquisition.
 Paths are literal, unquoted, and may contain spaces and percent signs.
 Relative paths are resolved against the installation root. Use an external
-directory or an ordinary subdirectory such as archives, not a ZIP or 7z
-directly in the signed core root (core policy rejects root archive files).
+directory or maintenance/archives. Keep ZIP and 7z files out of the signed
+core root because the core policy rejects root archive files.
 Avoid managed node, ffmpeg, config, Tools, _internal, cache and lock trees.
 
 The exact pinned Gyan essentials ZIP or 7z and official Node ZIP are
@@ -165,24 +166,26 @@ repair and manifest reconstruction from independently pinned evidence.
 Unregistered distributions are to be replaced automatically unless the
 user specifically requests manual enrollment. DLR_UI core repair of DLR
 requires user confirmation; DLR may not run under DLR_UI until verified,
-and repair is offered at each startup. The automatic policy changes and
-archive-based reconstruction are separate forthcoming implementation
-stages. Existing authorization callbacks are deliberately unchanged here.
+and repair is offered at each startup. The archive lookup preserves the existing authorization callbacks.
 
-Acquisition order when a component needs installation: explicit configured
-archive, matching file in the flat archives directory, persistent verified
-download cache, then pinned network acquisition. The archive scan matches
-size and SHA-256, not filename; unrelated or invalid files are not used
-or deleted. Only compatible catalogue formats are considered (7z requires
+For installation, check an explicitly configured archive first, then
+maintenance/archives, the verified download cache and finally the pinned
+network source. The scan uses size and SHA-256. It leaves unrelated or
+invalid files untouched. Only compatible catalogue formats are considered (7z requires
 an available extractor). An invalid explicitly configured path still
 fails rather than silently switching sources. Ready dependencies do not
 need any archives or cache access.
 
-Downloaded bytes are copied into archives under destination/cache/archive
-ownership before installation. The copy is hashed, fsynced, verified and
-published by no-replace rename, then read back. Existing matching files
-are reused; collisions are preserved, and a distinct pinned-hash-suffixed
-filename is used. Cache cleanup remains conditional on successful install.
+Under maintenance/.locks/archives.lock the writer repeats the complete
+fingerprint search before choosing a free filename. Renamed and extensionless
+files qualify. Subdirectories are ignored. A complete readable digest mismatch
+is an ordinary miss. If no verified alternative exists, an unreadable candidate
+stops acquisition. Cancellation never authorizes a download.
+
+The writer stages bytes privately inside maintenance/archives. It hashes,
+flushes and verifies the copy before publishing by non-replacing rename.
+It verifies the published file again. The writer reuses matching files
+and adds a suffix when another file already occupies the preferred name. Cache cleanup remains conditional on successful install.
 If retention fails, startup fails and the verified cache remains for retry.
 If install fails after retention, both copies can be available. The next
 startup can use the retained copy without downloading. Explicit external
@@ -306,5 +309,5 @@ no ownership. Never remove these files during cleanup.
 The source lock covers acquisition, consumption and successful cleanup.
 Failures in the consumer leave verified data available for retry.
 Only direct children of maintenance/archives may be selected manually
-from within maintenance. Automatic archive discovery and replacement
-backups use their existing locations until their separate updates.
+from within maintenance. Automatic discovery uses this directory exclusively.
+Replacement backups are handled separately.
