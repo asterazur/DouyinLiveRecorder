@@ -43,6 +43,39 @@ class StartupTests(unittest.TestCase):
         self.addCleanup(again.close)
         self.assertTrue((self.root / LOCK_NAME).is_file())
 
+    def test_standalone_creates_only_the_runtime_lock(self):
+        expected = self.root / "maintenance" / ".locks" / "runtime.lock"
+        owner = InstallationOwner(self.root).acquire()
+        self.addCleanup(owner.close)
+        self.assertEqual(set(self.root.rglob("*")), {expected, expected.parent, expected.parent.parent})
+        owner.close()
+        self.assertEqual(expected.read_bytes(), b"")
+
+    def test_unsafe_parent_rejected_before_control(self):
+        for parent in (self.root / "maintenance", self.root / "maintenance" / ".locks"):
+            parent.parent.mkdir(exist_ok=True)
+            parent.write_bytes(b"keep")
+            session = self.session()
+            with patch.object(session.control, "start") as start:
+                with self.assertRaises(StartupError):
+                    session.start()
+                start.assert_not_called()
+            self.assertEqual(parent.read_bytes(), b"keep")
+            self.assertFalse((self.root / "logs").exists())
+            parent.unlink()
+
+    def test_preexisting_runtime_reservation_prevents_start(self):
+        external = InstallationOwner(self.root).acquire()
+        self.addCleanup(external.close)
+        session = self.session()
+        with patch.object(session.control, "start") as start:
+            with self.assertRaises(StartupError):
+                session.start()
+            start.assert_not_called()
+        self.assertFalse((self.root / "logs").exists())
+        external.close()
+        self.assertIs(session.start(), session)
+
     def test_process_death_releases_lock(self):
         marker = self.root / "acquired"
         child = subprocess.Popen(
@@ -124,7 +157,7 @@ class StartupTests(unittest.TestCase):
         self.addCleanup(owner.close)
 
     def test_unsafe_lock_directory_refused(self):
-        (self.root / LOCK_NAME).mkdir()
+        (self.root / LOCK_NAME).mkdir(parents=True)
         with self.assertRaises(StartupError):
             InstallationOwner(self.root).acquire()
 

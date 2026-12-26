@@ -43,8 +43,8 @@ A downloaded reference must match the pinned official signature, expected build 
 
 ### Early production admission
 
-Normal main.py now acquires the OS-held .dlr-runtime.lock in the canonical
-installation root before opening the authenticated control listener or
+Normal main.py takes the OS lock on `maintenance/.locks/runtime.lock` relative
+to the canonical installation root before opening the authenticated control listener or
 verifying the frozen core. A second cooperating process refuses admission;
 a different root has an independent lock. The lock filename persists and
 the process retains its handle until exit. A stale filename is not evidence
@@ -52,6 +52,24 @@ of a live recorder. Do not remove it. Source development remains separate:
 it acquires ownership but has no signed frozen identity. The frozen
 identity diagnostic and external stop client do not acquire ownership.
 Failure to establish control is a startup failure, not a degraded launch.
+
+### Coordinating with standalone DLR on Windows
+
+DLR creates and checks both directories itself, one level at a time. No
+launcher, installer or pre-existing lock file is required. Each cooperating
+maintenance tool may reserve a stopped installation by taking the same lock.
+Use a plain local file, open or create without truncation, permit shared reads
+and writes, then take a nonblocking exclusive lock on byte zero, length one.
+Keep the handle open throughout the operation. Refuse work on any failure.
+Close it to release. Never delete or replace the lock or its parent directories.
+A failed attempt does not stop a running recorder. Use the authenticated stop
+client separately if appropriate, then acquire ownership before changing files.
+
+For a core repair acquire repair, runtime and startup in that order, then
+archives only when needed. Release in reverse order. A GUI launch probe
+releases its handle before spawning DLR. DLR always arbitrates actual startup.
+This protocol covers cooperating processes while alive. Durable recovery
+after an interrupted repair is a separate concern.
 
 Frozen core verification/recovery precedes ordinary recorder imports and
 runtime validation. Early stop is observed by the integrity progress

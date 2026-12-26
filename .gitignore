@@ -166,10 +166,7 @@ cython_debug/
 
 backup_config/
 
-# Persistent local recorder ownership lock (never package or unlink in use)
-.dlr-runtime.lock
-
-# Local runtime data and incomplete publications (never package)
+# Local runtime data, persistent locks and incomplete publications (never package)
 /maintenance/
 /.dependency-incomplete-ffmpeg
 /.dependency-incomplete-node

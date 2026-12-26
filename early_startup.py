@@ -11,7 +11,7 @@ import sys
 
 from shutdown_control import ShutdownControlServer
 
-LOCK_NAME = ".dlr-runtime.lock"
+LOCK_NAME = Path("maintenance", ".locks", "runtime.lock")
 
 
 class StartupError(RuntimeError):
@@ -43,13 +43,25 @@ class InstallationOwner:
         if self.handle is not None:
             raise StartupError("Installation ownership already acquired")
         _plain(self.root, directory=True)
-        path = self.root / LOCK_NAME
+        # A fresh standalone installation has no maintenance tree. Validate
+        # each parent before descending, even if a concurrent starter won mkdir.
+        parent = self.root
+        for part in LOCK_NAME.parent.parts:
+            parent = parent / part
+            try:
+                parent.mkdir()
+            except FileExistsError:
+                pass
+            _plain(parent, directory=True)
+        path = parent / LOCK_NAME.name
         try:
             _plain(path)
         except FileNotFoundError:
             pass
         handle = path.open("a+b")
         try:
+            _plain(parent.parent, directory=True)
+            _plain(parent, directory=True)
             info = _plain(path)
             opened = os.fstat(handle.fileno())
             if (info.st_dev, info.st_ino) != (opened.st_dev, opened.st_ino):
@@ -67,7 +79,7 @@ class InstallationOwner:
             except OSError as error:
                 raise StartupError(
                     "Cannot acquire exclusive installation ownership "
-                    "(another recorder or unavailable lock): " + str(error)) from None
+                    "(another recorder, maintenance or unavailable lock): " + str(error)) from None
         except BaseException:
             handle.close()
             raise
